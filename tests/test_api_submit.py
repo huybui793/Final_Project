@@ -53,6 +53,7 @@ def _install_fakes():
             load_and_split_pdf=None, mark_file_indexed=None,
             tag_documents=lambda docs, **k: docs),
         "core.rag_pipeline": types.SimpleNamespace(
+            is_history_document=lambda docs, raise_on_error=False: DOCS["doc_check"](),
             answer_question=lambda retriever, store, q, owner_id=None: DOCS["chat_calls"].append(owner_id) or {"type": "rag_answer", "answer": "ok", "source": ""}),
     }
     for name in ("core.teacher_exams", "core.admin_api", "core.admin_students", "core.realtime", "core.exam_manage"):
@@ -64,7 +65,7 @@ def _install_fakes():
 
 
 ROLE = ["student"]
-DOCS = {"indexed": set(), "private": [], "deleted": [], "delete_count": 1, "chat_calls": []}
+DOCS = {"doc_check": lambda: True, "indexed": set(), "private": [], "deleted": [], "delete_count": 1, "chat_calls": []}
 
 
 class SubmitTests(unittest.TestCase):
@@ -95,7 +96,7 @@ class SubmitTests(unittest.TestCase):
     def setUp(self):
         self.results.clear(); self.quiz_rows.clear(); self.subs.clear()
         ROLE[0] = "student"
-        DOCS.update(indexed=set(), private=[], deleted=[], delete_count=1, chat_calls=[])
+        DOCS.update(doc_check=lambda: True, indexed=set(), private=[], deleted=[], delete_count=1, chat_calls=[])
         self.submitted = []
         self._ex = mock.patch.object(self.api, "_doc_executor", types.SimpleNamespace(submit=lambda *a: self.submitted.append(a)))
         self._ex.start()
@@ -120,6 +121,15 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(body["review"][0]["correct_answer"], 2)
         self.assertEqual(body["review"][0]["explanation"], "vì c")
         self.assertEqual(len(self.subs), 1)
+
+    def test_leaves_are_recorded_only_for_test_mode(self):
+        r = self.client.post("/api/quizzes/e1/submit", json={"answers": [2, 1], "leaves": 2}, headers=self.headers)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.subs[0][-1], 0)  # e1 là bài luyện tập: không ghi số lần rời tab
+
+    def test_negative_leaves_rejected(self):
+        r = self.client.post("/api/quizzes/e1/submit", json={"answers": [2, 1], "leaves": -1}, headers=self.headers)
+        self.assertEqual(r.status_code, 422)
 
     def test_second_submission_gets_409_and_writes_nothing_more(self):
         first = self.client.post("/api/quizzes/e1/submit", json={"answers": [2, 0]}, headers=self.headers)
@@ -190,6 +200,55 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(DOCS["chat_calls"], ["u1"])
 
+
+    def _run_index(self):
+        docs = [types.SimpleNamespace(page_content="Chiến thắng Điện Biên Phủ năm 1954", metadata={})]
+        embedded = []
+        patches = [
+            mock.patch.object(self.api, "load_and_split_pdf", lambda *a, **k: docs),
+            mock.patch.object(self.api, "_rag_resources", lambda: ("ret", "store")),
+            mock.patch.object(self.api, "add_documents_to_retriever", lambda r, d: embedded.append(d)),
+            mock.patch.object(self.api, "mark_file_indexed", lambda *a, **k: None),
+            mock.patch.object(self.api, "_remove_file", lambda p: None),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            self.api._doc_jobs["j"] = {"id": "j", "user_id": "u1", "name": "a.pdf", "status": "queued",
+                                       "pages": None, "eta_seconds": None, "error": None, "updated_at": 0}
+            self.api._index_document("j", "tmp", "h", "a.pdf", "u1")
+        finally:
+            for p in patches:
+                p.stop()
+        return self.api._doc_jobs["j"], embedded
+
+    def test_history_document_is_indexed(self):
+        job, embedded = self._run_index()
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(len(embedded), 1)
+
+    def test_non_history_document_is_rejected_before_embedding(self):
+        DOCS["doc_check"] = lambda: False
+        job, embedded = self._run_index()
+        self.assertEqual(job["status"], "error")
+        self.assertIn("không thuộc chủ đề lịch sử", job["error"])
+        self.assertEqual(embedded, [])
+
+    def test_llm_failure_is_reported_as_temporary_not_wrong_topic(self):
+        def boom():
+            raise RuntimeError("429")
+
+        DOCS["doc_check"] = boom
+        job, embedded = self._run_index()
+        self.assertEqual(job["status"], "error")
+        self.assertIn("thử lại sau", job["error"])
+        self.assertEqual(embedded, [])
+
+    def test_topic_check_can_be_turned_off(self):
+        DOCS["doc_check"] = lambda: False
+        with mock.patch.dict(os.environ, {"DOC_TOPIC_CHECK": "off"}):
+            job, embedded = self._run_index()
+        self.assertEqual(job["status"], "done")
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,7 +17,9 @@ class FakeAnthropic:
         self.calls = []
         self.messages = self
 
-    def create(self, **kw):
+    # Chữ ký giống SDK thật: KHÔNG có `temperature` (truyền vào sẽ ném TypeError như ngoài đời).
+    def create(self, *, model, max_tokens, messages, system=None, stop_sequences=None, tools=None):
+        kw = {"model": model, "max_tokens": max_tokens, "messages": messages}
         self.calls.append(kw)
         text = '```json\n{"is_history": true}\n```' if "JSON" in kw["messages"][0]["content"] else "Xin chào"
         return types.SimpleNamespace(content=[
@@ -88,7 +90,8 @@ class ProviderTests(unittest.TestCase):
             out = lp.generate_text("chào", temperature=0.4)
         self.assertEqual(out, "Xin chào")
         call = FakeAnthropic.last.calls[0]
-        self.assertEqual((call["model"], call["temperature"]), ("claude-sonnet-5-5", 0.4))
+        self.assertEqual(call["model"], "claude-sonnet-5-5")
+        self.assertNotIn("temperature", call)
 
     def test_anthropic_json_parses_code_fence_and_uses_fast_model(self):
         with self.env(LLM_PROVIDER="anthropic", ANTHROPIC_API_KEY="k"), \
