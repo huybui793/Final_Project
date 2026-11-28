@@ -18,3 +18,8 @@ parent_docs_test_store/
 chroma_eval_db/
 parent_docs_eval_store/
 eval/results/
+
+# Test / công cụ
+.pytest_cache/
+.venv/
+*.patch

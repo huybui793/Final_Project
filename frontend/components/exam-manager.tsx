@@ -16,7 +16,7 @@ const blank=():Question=>({title:'',options:['','','',''],answer:0,explanation:'
 
 type Draft={
   id:string;title:string;deadline:string;origDeadline:string|null;origInput:string
-  duration:string;questions:Question[];submitted:number;skipped:number
+  mode:string;duration:string;questions:Question[];submitted:number;skipped:number
 }
 type Msg={ok:boolean;text:string}|null
 
@@ -43,7 +43,7 @@ export function ExamManager({admin=false}:{admin?:boolean}){
     const d=r.data
     setDraft({
       id:d.id,title:d.title,deadline:toInput(d.deadline),origDeadline:d.deadline,origInput:toInput(d.deadline),
-      duration:d.duration?String(d.duration):'',questions:d.questions.length?d.questions:[blank()],
+      mode:d.mode||'practice',duration:d.duration?String(d.duration):'',questions:d.questions.length?d.questions:[blank()],
       submitted:d.submitted,skipped:d.skipped,
     })
   }
@@ -53,6 +53,7 @@ export function ExamManager({admin=false}:{admin?:boolean}){
     const title=draft.title.trim()
     if(!title){setErr('Tên bài kiểm tra không được để trống.');return}
     let mins:number|null=null
+    if(draft.mode==='test'&&!draft.duration.trim()){setErr('Bài kiểm tra bắt buộc có thời gian làm bài.');return}
     if(draft.duration.trim()){
       mins=Number(draft.duration)
       if(!Number.isInteger(mins)||mins<1||mins>300){setErr('Thời gian làm bài phải là số phút từ 1 đến 300.');return}
@@ -157,7 +158,7 @@ export function ExamManager({admin=false}:{admin?:boolean}){
 
     <div className="table-wrap"><table className="ad-table">
       <thead><tr>
-        <th>Tên bài</th>{admin&&<th>Người tạo</th>}<th>Câu</th><th>Hạn nộp</th><th>Làm bài (phút)</th>
+        <th>Tên bài</th>{admin&&<th>Người tạo</th>}<th>Câu</th><th>Hạn nộp</th><th>Loại</th><th>Làm bài (phút)</th>
         <th>Trạng thái</th><th>Đã nộp</th><th>Điểm TB</th><th/>
       </tr></thead>
       <tbody>
@@ -168,9 +169,10 @@ export function ExamManager({admin=false}:{admin?:boolean}){
             {admin&&<td>{e.owner}</td>}
             <td>{e.question_count}</td>
             <td>{e.deadline?fmtDT(e.deadline):'Không giới hạn'}</td>
+            <td>{e.mode==='test'?'Kiểm tra':'Luyện tập'}</td>
             <td>{e.duration??'—'}</td>
             <td><span className={'ad-badge '+(closed?'closed':'open')}>{closed?'Đã hết hạn':'Đang mở'}</span></td>
-            <td>{e.submitted}</td>
+            <td>{e.submitted}{e.mode==='test'&&!!e.leaves_students&&<><br/><small className="ad-sub">{e.leaves_students} HS rời tab ({e.leaves_total} lần)</small></>}</td>
             <td className={'ad-pct '+(e.avg_percent===null?'':e.avg_percent<50?'low':e.avg_percent>=80?'high':'')}>{e.avg_percent===null?'—':e.avg_percent+'%'}</td>
             <td><div className="ad-actions">
               <button className="icon-btn" aria-label={'Sửa '+e.title} disabled={busy} onClick={()=>void edit(e.id)}><Pencil size={16}/></button>
@@ -178,7 +180,7 @@ export function ExamManager({admin=false}:{admin?:boolean}){
             </div></td>
           </tr>
         })}
-        {!rows.length&&<tr><td colSpan={admin?9:8} className="empty">Chưa có bài kiểm tra nào.</td></tr>}
+        {!rows.length&&<tr><td colSpan={admin?10:9} className="empty">Chưa có bài kiểm tra nào.</td></tr>}
       </tbody>
     </table></div>
   </>

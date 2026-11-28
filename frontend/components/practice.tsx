@@ -5,7 +5,7 @@ import {useRouter} from 'next/navigation'
 import {mutate as globalMutate} from 'swr'
 import {ArrowRight,BookOpenCheck,Check,Clock3,ShieldCheck} from 'lucide-react'
 import './exam-modes.css'
-import {submitQuiz} from '@/lib/api'
+import {startQuiz,submitQuiz} from '@/lib/api'
 import type {Quiz,Result} from '@/lib/types'
 import {Button} from '@/components/ui/button'
 import {DeadlineBadge} from '@/components/deadline-badge'
@@ -60,7 +60,7 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
 
   useEffect(()=>{live.current={ans,pick}},[ans,pick])
 
-  function start(q:Quiz|null){
+  async function start(q:Quiz|null){
     if(q&&expired(q))return
     const isTest=q?.mode==='test'
     if(isTest&&!window.confirm(`BÀI KIỂM TRA: ${q!.duration} phút, đồng hồ chạy ngay khi bạn bắt đầu.\n\n• Bài sẽ chuyển sang toàn màn hình.\n• Không được chuyển tab hoặc thoát toàn màn hình: cảnh báo ${MAX_LEAVES} lần thì bài tự động nộp.\n• Hết giờ bài cũng tự nộp.\n\nBắt đầu làm bài?`))return
@@ -68,10 +68,22 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
     fired.current=false
     leavesRef.current=0;lastLeave.current=0;setLeaves(0);setAway(false);setForced(false)
     wantFs.current=isTest
+    // Phải gọi requestFullscreen đồng bộ (trước await) thì trình duyệt mới chấp nhận thao tác của người dùng.
     if(isTest)void document.documentElement.requestFullscreen?.().catch(()=>{})
     else if(document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{})
+    // Giờ làm bài do server giữ: lấy thời gian còn lại từ server thay vì tự đếm từ lúc bấm.
+    let serverEnd:number|null|undefined
+    if(q&&q.id.startsWith('exam:')){
+      const r=await startQuiz(q.id)
+      if(r.error){
+        wantFs.current=false
+        if(document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{})
+        setError(r.error);return
+      }
+      if(typeof r.remaining==='number')serverEnd=Date.now()+r.remaining*1000
+    }
     setQuiz(q);setAns([]);setPick(-1);setChecked(false);setResult(null);setError('')
-    setTimedOut(false);setLeft(null);setEndAt(q?limitOf(q):null)
+    setTimedOut(false);setLeft(null);setEndAt(serverEnd!==undefined?serverEnd:q?limitOf(q):null)
   }
 
   async function submit(a:number[]){
@@ -222,6 +234,7 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
   }
 
   return <>
+    {error&&<p role="alert" className="text-sm" style={{color:'var(--danger,#e5484d)'}}>{error}</p>}
     <div className="chips">
       {['Tất cả',...new Set(quizzes.map(q=>q.category))].map(s=><button key={s} className={cat===s?'chosen':''} onClick={()=>setCat(s)}>{s}</button>)}
     </div>

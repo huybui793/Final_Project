@@ -16,7 +16,7 @@ PRIVATE_SCOPE = "private"
 def visible_filter(owner_id):
     """Bộ lọc metadata của Chroma: tài liệu chung + tài liệu riêng của `owner_id`.
 
-    owner_id=None nghĩa là không lọc (Streamlit, công cụ đánh giá chạy trên kho chung).
+    owner_id=None nghĩa là không lọc (công cụ đánh giá `eval/` chạy trên kho chung).
     `$ne` khớp cả tài liệu không có trường `scope`, nên tài liệu cũ vẫn thấy được.
     """
     if owner_id is None:

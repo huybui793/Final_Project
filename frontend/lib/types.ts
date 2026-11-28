@@ -71,5 +71,5 @@ export interface AdminAnalytics {
   study_days:{buckets:HistBucket[];avg:number|null;students:number}
   daily_active:{date:string;count:number}[]
 }
-export interface ManagedExam { id:string; title:string; owner:string; created_at:string|null; question_count:number; deadline:string|null; duration:number|null; submitted:number; avg_percent:number|null }
-export interface ExamDetail { id:string; title:string; deadline:string|null; duration:number|null; submitted:number; skipped:number; questions:Question[] }
+export interface ManagedExam { id:string; title:string; owner:string; created_at:string|null; question_count:number; deadline:string|null; duration:number|null; mode?:'test'|'practice'; leaves_total?:number; leaves_students?:number; submitted:number; avg_percent:number|null }
+export interface ExamDetail { id:string; title:string; deadline:string|null; duration:number|null; mode?:'test'|'practice'; submitted:number; skipped:number; questions:Question[] }

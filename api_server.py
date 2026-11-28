@@ -2,7 +2,6 @@
 
 Lớp mỏng này chỉ gọi lại code sẵn có của dự án (database.database,
 core.rag_pipeline, core.pdf_process, auth); không thay thế logic nào.
-Streamlit app.py vẫn chạy độc lập như trước.
 
 Chạy (từ thư mục FinalProject, cùng nơi có .env):
     uvicorn api_server:app --host 127.0.0.1 --port 8000
@@ -54,15 +53,18 @@ from core.exam_grading import (  # noqa: E402
     grade,
     parse_exam,
 )
+from core import rate_limit  # noqa: E402
 from core.rag_pipeline import answer_question, is_history_document  # noqa: E402
 from database.database import (  # noqa: E402
     db,
     get_all_exams,
+    get_exam_attempt,
     get_exam_by_id,
     get_user_by_id,
     now_iso,
     register_user,
     save_quiz_result,
+    start_exam_attempt,
     submit_exam,
     verify_login,
 )
@@ -142,6 +144,9 @@ class RegisterBody(LoginBody):
 
 @app.post("/api/auth/login")
 def login(body: LoginBody):
+    # Giới hạn theo email. Không giới hạn theo IP vì frontend gọi API từ máy chủ Next.js:
+    # mọi người dùng sẽ có chung một IP và bị chặn lẫn nhau.
+    rate_limit.check("login:" + body.email.strip().lower(), 8, 300, "đăng nhập")
     user_id, _name, _role = verify_login(body.email, body.password)
     if not user_id:
         raise HTTPException(401, "Email hoặc mật khẩu không đúng.")
@@ -151,6 +156,7 @@ def login(body: LoginBody):
 
 @app.post("/api/auth/register")
 def register(body: RegisterBody):
+    rate_limit.check("register:" + body.email.strip().lower(), 5, 3600, "đăng ký")
     if not body.name.strip():
         raise HTTPException(422, "Vui lòng nhập họ và tên.")
     if not is_valid_email(body.email.strip()):
@@ -217,6 +223,7 @@ class ChatBody(BaseModel):
 
 @app.post("/api/chat")
 def chat(body: ChatBody, user: dict = Depends(current_user)):
+    rate_limit.check("chat:" + str(user["user_id"]), 20, 60, "gửi câu hỏi")
     retriever, vector_store = _rag_resources()
     # Mỗi người chỉ truy xuất tài liệu chung + tài liệu riêng của chính mình.
     result = answer_question(
@@ -248,7 +255,7 @@ def chat(body: ChatBody, user: dict = Depends(current_user)):
 # ----------------------------------------------------------------------------
 # Tài liệu PDF: thêm vào kho tri thức của trợ lý AI
 # ----------------------------------------------------------------------------
-# Dùng lại đúng luồng của app.py (Streamlit): băm SHA-256 để không nạp trùng,
+# Luồng nạp tài liệu: băm SHA-256 để không nạp trùng,
 # load_and_split_pdf -> add_documents_to_retriever -> mark_file_indexed.
 # Việc nạp chạy nền vì tài liệu dài có thể phải chờ khi chạm quota embedding (retry có backoff)
 # (tránh vượt quota embedding của Gemini), nên tài liệu dài có thể mất vài phút.
@@ -365,6 +372,7 @@ def _index_document(job_id: str, temp_path: str, file_hash: str, name: str, owne
 
 @app.post("/api/documents", status_code=202)
 def upload_document(file: UploadFile = File(...), user: dict = Depends(current_user)):
+    rate_limit.check("upload:" + str(user["user_id"]), 10, 600, "tải tài liệu")
     name = Path(file.filename or "").name[:150]  # chỉ giữ tên file, bỏ đường dẫn
     if not name.lower().endswith(".pdf"):
         raise HTTPException(415, "Chỉ hỗ trợ tệp PDF.")
@@ -536,6 +544,49 @@ def list_assignments(user: dict = Depends(current_user)):
         })
     return out
 
+# Chênh lệch cho phép giữa đồng hồ client và server khi nộp bài kiểm tra (độ trễ mạng).
+SUBMIT_GRACE_SECONDS = 20
+
+
+def _parse_iso(raw: Any) -> Optional[datetime]:
+    try:
+        d = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def _seconds_left(exam: dict[str, Any], started: Optional[str]) -> Optional[int]:
+    """Số giây còn lại theo đồng hồ server: min(hết thời gian làm bài, hạn nộp). None = không giới hạn."""
+    now = datetime.now(timezone.utc)
+    limits: list[float] = []
+    duration = exam.get("duration_minutes")
+    if duration:
+        begun = _parse_iso(started) if started else None
+        limits.append(duration * 60 - ((now - begun).total_seconds() if begun else 0))
+    end = _parse_iso(exam.get("deadline")) if exam.get("deadline") else None
+    if end:
+        limits.append((end - now).total_seconds())
+    return max(0, int(min(limits))) if limits else None
+
+
+@app.post("/api/quizzes/{exam_id}/start")
+def start_quiz(exam_id: str, user: dict = Depends(current_user)):
+    """Bắt đầu làm bài: với bài kiểm tra, server ghi giờ bắt đầu để không thể reset đồng hồ bằng cách tải lại trang."""
+    exam = get_exam_by_id(exam_id)
+    if not exam or not parse_exam(exam):
+        raise HTTPException(404, "Không tìm thấy bài kiểm tra.")
+    if str(exam_id) in _done_exam_ids(user["user_id"]):
+        raise HTTPException(409, "Bạn đã nộp bài này rồi.")
+    if _deadline_passed(exam):
+        raise HTTPException(403, "Bài đã hết hạn nộp.")
+    started = start_exam_attempt(str(exam_id), user["user_id"]) if exam.get("mode") == "test" else None
+    left = _seconds_left(exam, started)
+    if left is not None and left <= 0:
+        raise HTTPException(403, "Đã hết thời gian làm bài.")
+    return {"remaining_seconds": left}
+
+
 class SubmitBody(BaseModel):
     answers: list[int] = Field(max_length=200)
     # Số lần học sinh rời khỏi bài trong chế độ kiểm tra (do trình duyệt báo; chỉ để giáo viên tham khảo).
@@ -552,6 +603,15 @@ def submit_quiz(exam_id: str, body: SubmitBody, user: dict = Depends(current_use
         raise HTTPException(409, "Bạn đã nộp bài kiểm tra này rồi.")
     if _deadline_passed(exam):
         raise HTTPException(403, "Bài kiểm tra đã hết hạn nộp.")
+    if exam.get("mode") == "test":
+        # Bài kiểm tra: giờ làm bài do server tính, không tin đồng hồ ở trình duyệt.
+        started = get_exam_attempt(str(exam_id), user["user_id"])
+        if started is None:
+            raise HTTPException(403, "Bạn chưa bắt đầu bài kiểm tra này.")
+        duration = exam.get("duration_minutes")
+        begun = _parse_iso(started)
+        if duration and begun and (datetime.now(timezone.utc) - begun).total_seconds() > duration * 60 + SUBMIT_GRACE_SECONDS:
+            raise HTTPException(403, "Đã hết thời gian làm bài, bài làm không được lưu.")
     if len(body.answers) != len(pairs):
         raise HTTPException(422, "Bài làm chưa hoàn chỉnh.")
 

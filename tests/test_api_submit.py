@@ -1,5 +1,6 @@
 """Test route nộp bài / tải tài liệu của api_server bằng FastAPI TestClient (DB, RAG được thay bằng bản giả)."""
 import os
+from datetime import datetime, timedelta, timezone
 import sys
 import types
 import unittest
@@ -38,6 +39,11 @@ def _install_fakes():
     fake_db.verify_login = lambda *a, **k: None
     fake_db.save_quiz_result = lambda *a: quiz_rows.append(a)
     fake_db.submit_exam = lambda *a: subs.append(a)
+    attempts = fake_db.attempts = {}
+    fake_db.start_exam_attempt = lambda e, u: attempts.setdefault((e, u), fake_db.attempt_clock())
+    fake_db.get_exam_attempt = lambda e, u: attempts.get((e, u))
+    fake_db.attempt_clock = lambda: datetime.now(timezone.utc).isoformat()
+    fake_db.exam = exam
     pkg = types.ModuleType("database"); pkg.__path__ = []
 
     stubs = {
@@ -126,6 +132,56 @@ class SubmitTests(unittest.TestCase):
         r = self.client.post("/api/quizzes/e1/submit", json={"answers": [2, 1], "leaves": 2}, headers=self.headers)
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(self.subs[0][-1], 0)  # e1 là bài luyện tập: không ghi số lần rời tab
+
+    def _as_test(self, minutes=10):
+        self.stubs["database.database"].exam.update(mode="test", duration_minutes=minutes)
+        self.addCleanup(lambda: self.stubs["database.database"].exam.pop("mode", None))
+        self.stubs["database.database"].attempts.clear()
+        self.addCleanup(self.stubs["database.database"].attempts.clear)
+
+    def test_test_exam_cannot_be_submitted_without_starting(self):
+        self._as_test()
+        r = self.client.post("/api/quizzes/e1/submit", json={"answers": [2, 1]}, headers=self.headers)
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.subs, [])
+
+    def test_start_returns_server_remaining_time_and_is_idempotent(self):
+        self._as_test(10)
+        r1 = self.client.post("/api/quizzes/e1/start", headers=self.headers)
+        self.assertEqual(r1.status_code, 200, r1.text)
+        self.assertTrue(590 <= r1.json()["remaining_seconds"] <= 600)
+        r2 = self.client.post("/api/quizzes/e1/start", headers=self.headers)  # tải lại trang không reset đồng hồ
+        self.assertLessEqual(r2.json()["remaining_seconds"], r1.json()["remaining_seconds"])
+
+    def test_submit_after_time_is_rejected_but_within_time_is_accepted(self):
+        self._as_test(10)
+        db = self.stubs["database.database"]
+        db.attempts[("e1", "u1")] = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        r = self.client.post("/api/quizzes/e1/submit", json={"answers": [2, 1]}, headers=self.headers)
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.subs, [])
+        db.attempts[("e1", "u1")] = (datetime.now(timezone.utc) - timedelta(minutes=9)).isoformat()
+        r = self.client.post("/api/quizzes/e1/submit", json={"answers": [2, 1], "leaves": 1}, headers=self.headers)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.subs[0][-1], 1)
+
+    def test_start_on_practice_exam_has_no_server_timer(self):
+        r = self.client.post("/api/quizzes/e1/start", headers=self.headers)
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNone(r.json()["remaining_seconds"])
+
+    def test_login_is_rate_limited_per_email(self):
+        from core import rate_limit
+        rate_limit.reset()
+        with mock.patch.dict(os.environ, {"RATE_LIMIT_DISABLED": "0"}), \
+                mock.patch.object(self.api, "verify_login", lambda *a, **k: (None, None, None)):
+            codes = [self.client.post("/api/auth/login", json={"email": "a@b.vn", "password": "x" * 8}).status_code
+                     for _ in range(9)]
+            other = self.client.post("/api/auth/login", json={"email": "c@d.vn", "password": "x" * 8}).status_code
+        rate_limit.reset()
+        self.assertEqual(codes[:8], [401] * 8)
+        self.assertEqual(codes[8], 429)
+        self.assertEqual(other, 401)  # email khác không bị ảnh hưởng
 
     def test_negative_leaves_rejected(self):
         r = self.client.post("/api/quizzes/e1/submit", json={"answers": [2, 1], "leaves": -1}, headers=self.headers)

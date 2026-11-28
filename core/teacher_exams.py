@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
+from core import rate_limit
 from core.exam_llm import call_llm
 from core.realtime import hub
 from database.database import exams_col, now_iso
@@ -108,6 +109,7 @@ def build_router(current_user) -> APIRouter:
         focus: str = Form(""),
         user: dict = Depends(require_teacher),
     ):
+        rate_limit.check("generate:" + str(user["user_id"]), 10, 600, "tạo đề")
         if not (file.filename or "").lower().endswith(".pdf"):
             raise HTTPException(status_code=400, detail="Chỉ hỗ trợ file PDF.")
         data = file.file.read(MAX_BYTES + 1)

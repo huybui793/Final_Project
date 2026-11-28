@@ -33,6 +33,7 @@ exam_submissions_col = db["exam_submissions"]
 quiz_results_col = db["quiz_results"]
 admin_audit_logs_col = db["admin_audit_logs"]
 practice_results_col = db["practice_results"]
+exam_attempts_col = db["exam_attempts"]  # thời điểm học sinh bắt đầu bài kiểm tra (server giữ giờ)
 
 password_hasher = PasswordHasher()
 VALID_ROLES = {"student", "teacher", "admin"}
@@ -48,15 +49,25 @@ def ensure_indexes():
     Unique index trên email/user_id chặn đăng ký trùng khi hai request
     đến cùng lúc (find_one + insert_one không đủ an toàn).
     """
-    try:
-        users_col.create_index("email", unique=True)
-        users_col.create_index("user_id", unique=True)
-        chats_col.create_index([("user_id", 1), ("_id", -1)])
-        messages_col.create_index([("chat_id", 1), ("_id", 1)])
-        quiz_results_col.create_index("user_id")
-        practice_results_col.create_index("user_id")
-    except Exception as exc:
-        print(f"[DB] Không tạo được index (có thể đang có dữ liệu trùng): {exc}")
+    specs = [
+        (users_col, "email", {"unique": True}),
+        (users_col, "user_id", {"unique": True}),
+        (chats_col, [("user_id", 1), ("_id", -1)], {}),
+        (messages_col, [("chat_id", 1), ("_id", 1)], {}),
+        (quiz_results_col, "user_id", {}),
+        (practice_results_col, "user_id", {}),
+        (exams_col, "exam_id", {}),
+        (exams_col, "created_by", {}),
+        # Mỗi học sinh chỉ có một bài nộp / một lần bắt đầu cho mỗi bài kiểm tra.
+        (exam_submissions_col, [("exam_id", 1), ("student_id", 1)], {"unique": True}),
+        (exam_attempts_col, [("exam_id", 1), ("user_id", 1)], {"unique": True}),
+    ]
+    # Tạo từng index riêng: một index lỗi (ví dụ dữ liệu cũ bị trùng) không chặn các index còn lại.
+    for col, keys, opts in specs:
+        try:
+            col.create_index(keys, **opts)
+        except Exception as exc:
+            print(f"[DB] Không tạo được index {keys} trên {col.name}: {exc}")
 
 
 ensure_indexes()
@@ -417,6 +428,21 @@ def get_all_exams():
 
 def get_exam_by_id(exam_id):
     return exams_col.find_one({"exam_id": exam_id})
+
+
+def start_exam_attempt(exam_id, user_id):
+    """Ghi thời điểm bắt đầu bài (chỉ lần đầu, gọi lại không reset đồng hồ). Trả về chuỗi ISO."""
+    try:
+        exam_attempts_col.insert_one({"exam_id": exam_id, "user_id": user_id, "started_at": now_iso()})
+    except DuplicateKeyError:
+        pass
+    doc = exam_attempts_col.find_one({"exam_id": exam_id, "user_id": user_id}, {"_id": 0})
+    return doc["started_at"] if doc else now_iso()
+
+
+def get_exam_attempt(exam_id, user_id):
+    doc = exam_attempts_col.find_one({"exam_id": exam_id, "user_id": user_id}, {"_id": 0})
+    return doc["started_at"] if doc else None
 
 
 def submit_exam(exam_id, student_id, answers, score, total, leaves=0):

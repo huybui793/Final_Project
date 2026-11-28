@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from core.admin_api import users_col
 from core.realtime import hub
-from database.database import db, exams_col, write_admin_log
+from database.database import db, exam_submissions_col, exams_col, write_admin_log
 
 results_col = db["learning_results"]
 OWNER_KEYS = ("created_by", "teacher_id", "creator_id")
@@ -89,6 +89,17 @@ def _stats(exam_ids: list[str]) -> dict[str, dict[str, float]]:
     return out
 
 
+def _leaves(exam_ids: list[str]) -> dict[str, dict[str, int]]:
+    """Tổng số lần rời tab và số học sinh có rời tab, theo từng bài (chỉ bài kiểm tra có ghi)."""
+    out: dict[str, dict[str, int]] = {}
+    for r in exam_submissions_col.find({"exam_id": {"$in": exam_ids}}, {"_id": 0, "exam_id": 1, "leaves": 1}):
+        n = int(r.get("leaves") or 0)
+        s = out.setdefault(str(r.get("exam_id")), {"total": 0, "students": 0})
+        s["total"] += n
+        s["students"] += 1 if n > 0 else 0
+    return out
+
+
 def build_router(current_user) -> APIRouter:
     router = APIRouter(prefix="/api/manage/exams")
 
@@ -116,7 +127,9 @@ def build_router(current_user) -> APIRouter:
             uid = str(user["user_id"])
             query = {"$or": [{k: uid} for k in OWNER_KEYS]}
         exams = list(exams_col.find(query).sort("_id", -1))
-        stats = _stats([str(e.get("exam_id")) for e in exams])
+        ids = [str(e.get("exam_id")) for e in exams]
+        stats = _stats(ids)
+        leaves = _leaves(ids)
         names = {
             str(u.get("user_id")): str(u.get("name") or "")
             for u in users_col.find({}, {"user_id": 1, "name": 1})
@@ -133,6 +146,9 @@ def build_router(current_user) -> APIRouter:
                 "question_count": len(e.get("questions") or []),
                 "deadline": e.get("deadline"),
                 "duration": e.get("duration_minutes"),
+                "mode": e.get("mode") or "practice",
+                "leaves_total": leaves.get(eid, {}).get("total", 0),
+                "leaves_students": leaves.get(eid, {}).get("students", 0),
                 "submitted": int(s["n"]) if s else 0,
                 "avg_percent": round(s["sum"] / s["n"]) if s else None,
             })
@@ -165,6 +181,7 @@ def build_router(current_user) -> APIRouter:
             "title": str(e.get("title") or "Bài kiểm tra"),
             "deadline": e.get("deadline"),
             "duration": e.get("duration_minutes"),
+            "mode": e.get("mode") or "practice",
             "submitted": int(s["n"]) if s else 0,
             "skipped": skipped,
             "questions": questions,
@@ -179,6 +196,9 @@ def build_router(current_user) -> APIRouter:
         mins = body.duration_minutes
         if mins is not None and not 1 <= mins <= 300:
             raise HTTPException(status_code=400, detail="Thời gian làm bài phải từ 1 đến 300 phút.")
+        if e.get("mode") == "test" and mins is None:
+            # Bài kiểm tra bắt buộc có giờ; nếu xóa giờ thì đồng hồ server không còn giới hạn nào.
+            raise HTTPException(status_code=400, detail="Bài kiểm tra bắt buộc có thời gian làm bài.")
 
         deadline = None
         if body.deadline:
