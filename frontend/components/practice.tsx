@@ -108,6 +108,14 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
     <h2>{result.score} / {result.total} câu đúng</h2>
     {timedOut&&<p>Hết thời gian làm bài, bài đã được nộp tự động. Các câu chưa trả lời được tính là sai.</p>}
     <p>{result.title} · Kết quả đã được lưu vào nhật ký học tập.</p>
+    {result.review&&quiz&&<ol className="review">
+      {quiz.questions.map((q,i)=>{const r=result.review![i];if(!r)return null
+        return <li key={i}>
+          <b>{q.title}</b>
+          <p>{r.correct?'Đúng':r.picked>=0?'Sai · bạn chọn '+String.fromCharCode(65+r.picked):'Bỏ trống'} · Đáp án đúng: {String.fromCharCode(65+r.correct_answer)}. {q.options[r.correct_answer]}</p>
+          {r.explanation&&<p>{r.explanation}</p>}
+        </li>})}
+    </ol>}
     <div className="actions">
       <Link href="/results" className="btn primary">Xem kết quả học tập <ArrowRight size={16}/></Link>
       <button className="btn" onClick={()=>start(null)}>Chọn bài khác</button>
@@ -117,6 +125,9 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
   if(quiz){
     const curr=quiz.questions[ans.length]
     const locked=timedOut
+    // Bài giáo viên giao: không có đáp án ở client, chỉ xem kết quả sau khi nộp.
+    const graded=quiz.id.startsWith('exam:')
+    const correctIdx=curr.answer??-1
     return <section className="paper tile">
       <div className="quiz-top">
         <DeadlineBadge deadline={quiz.deadline}/>
@@ -128,17 +139,17 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
       <div className="meter"><span style={{width:`${(ans.length+1)/quiz.questions.length*100}%`}}/></div>
       <h2>{curr.title}</h2>
       {curr.options.map((a,i)=><button key={i} disabled={checked||locked} className={'answer '+(pick===i?'chosen':'')} onClick={()=>setPick(i)}>
-        {String.fromCharCode(65+i)}. {a}{checked&&i===curr.answer&&<Check size={16} className="inline"/>}
+        {String.fromCharCode(65+i)}. {a}{checked&&i===correctIdx&&<Check size={16} className="inline"/>}
       </button>)}
       {checked&&<div className="notice" role="status">
-        <b>{pick===curr.answer?'Chính xác!':'Đáp án đúng: '+curr.options[curr.answer]}</b>
+        <b>{pick===correctIdx?'Chính xác!':'Đáp án đúng: '+(curr.options[correctIdx]??'')}</b>
         <p>{curr.explanation}</p>
       </div>}
       {locked&&!error&&<p role="status">Đã hết giờ, đang nộp bài…</p>}
       {error&&<p role="alert">{error}</p>}
       <div className="actions">
-        <Button size="lg" disabled={pick<0||busy||locked} onClick={()=>checked?next():setChecked(true)}>
-          {busy?'Đang lưu…':!checked?'Kiểm tra đáp án':ans.length+1===quiz.questions.length?'Hoàn thành':'Câu tiếp theo'}
+        <Button size="lg" disabled={pick<0||busy||locked} onClick={()=>checked||graded?next():setChecked(true)}>
+          {busy?'Đang lưu…':!checked&&!graded?'Kiểm tra đáp án':ans.length+1===quiz.questions.length?'Hoàn thành':'Câu tiếp theo'}
         </Button>
         <button className="btn" onClick={()=>start(null)}>Chọn bài khác</button>
       </div>

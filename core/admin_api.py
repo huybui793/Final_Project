@@ -8,7 +8,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from auth import is_valid_email, validate_password
-from database.database import db, exams_col, register_user
+from database.database import (
+    db,
+    exam_submissions_col,
+    exams_col,
+    practice_results_col,
+    quiz_results_col,
+    register_user,
+    write_admin_log,
+)
 from core.realtime import hub
 
 try:
@@ -101,7 +109,7 @@ def _exam_stats(results: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return stats
 
 
-def build_router(current_user) -> APIRouter:
+def build_router(current_user, on_user_deleted=None) -> APIRouter:
     router = APIRouter(prefix="/api/admin")
 
     def require_admin(user: dict = Depends(current_user)):
@@ -238,6 +246,7 @@ def build_router(current_user) -> APIRouter:
         if not register_user(uid, email, body.password, name):
             raise HTTPException(status_code=409, detail="Email này đã được đăng ký.")
         users_col.update_one({"user_id": uid}, {"$set": {"role": body.role}})
+        write_admin_log(admin, "create_user", uid, {"email": email, "role": body.role})
         return {"ok": True}
 
     @router.patch("/users/{uid}")
@@ -274,15 +283,29 @@ def build_router(current_user) -> APIRouter:
         if not changes:
             raise HTTPException(status_code=400, detail="Không có thay đổi nào.")
         users_col.update_one({"user_id": uid}, {"$set": changes})
+        details: dict[str, Any] = {"fields": sorted(changes)}
+        if "role" in changes:
+            details["role"] = {"from": target.get("role") or "student", "to": changes["role"]}
+        if "is_active" in changes:
+            details["is_active"] = changes["is_active"]
+        write_admin_log(admin, "update_user", uid, details)
         return {"ok": True}
 
     @router.delete("/users/{uid}")
     def delete_user(uid: str, admin: dict = Depends(require_admin)):
         if uid == str(admin["user_id"]):
             raise HTTPException(status_code=400, detail="Không thể xóa chính bạn.")
+        target = users_col.find_one({"user_id": uid}) or {}
         if not users_col.delete_one({"user_id": uid}).deleted_count:
             raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản.")
+        # Dọn dữ liệu học tập của tài khoản đã xóa để không để lại bản ghi mồ côi.
         results_col.delete_many({"user_id": uid})
+        exam_submissions_col.delete_many({"student_id": uid})
+        quiz_results_col.delete_many({"user_id": uid})
+        practice_results_col.delete_many({"user_id": uid})
+        if on_user_deleted:
+            on_user_deleted(uid)  # vd. dọn tài liệu riêng trong kho vector
+        write_admin_log(admin, "delete_user", uid, {"email": target.get("email"), "role": target.get("role")})
         return {"ok": True}
 
     # ------------------------------------------------------------ Bài kiểm tra
@@ -338,6 +361,7 @@ def build_router(current_user) -> APIRouter:
         if not changes:
             raise HTTPException(status_code=400, detail="Không có thay đổi nào.")
         exams_col.update_one({"exam_id": eid}, {"$set": changes})
+        write_admin_log(admin, "update_exam", None, {"exam_id": eid, "fields": sorted(changes)})
         e = exams_col.find_one({"exam_id": eid}) or {}
         hub.publish(
             {"type": "exam_updated", "exam_id": eid, "title": str(e.get("title") or ""), "deadline": e.get("deadline")},
@@ -349,6 +373,7 @@ def build_router(current_user) -> APIRouter:
     def delete_exam(eid: str, admin: dict = Depends(require_admin)):
         deleted = exams_col.delete_one({"exam_id": eid}).deleted_count
         if deleted:
+            write_admin_log(admin, "delete_exam", None, {"exam_id": eid})
             hub.publish({"type": "exam_deleted", "exam_id": eid}, roles={"student"})
         if not deleted:
             raise HTTPException(status_code=404, detail="Không tìm thấy bài kiểm tra.")

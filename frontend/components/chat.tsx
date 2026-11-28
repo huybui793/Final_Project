@@ -351,7 +351,7 @@ export function Chat({suggestions}: {suggestions: string[]}) {
       </div>
       <p className="muted mt-3">
         Trợ lý trả lời dựa trên tài liệu đã được nạp vào hệ thống. Hãy đối chiếu với tài liệu lịch sử. Bạn có thể
-        đính kèm PDF (tối đa {MAX_MB} MB); tài liệu được thêm vào kho tri thức chung của trợ lý.
+        đính kèm PDF (tối đa {MAX_MB} MB); tài liệu bạn tải lên chỉ mình bạn dùng để hỏi (tài liệu do giáo viên tải được dùng chung cho cả lớp).
       </p>
       <p role="status">{status}</p>
     </div>

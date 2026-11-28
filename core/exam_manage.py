@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from core.admin_api import users_col
 from core.realtime import hub
-from database.database import db, exams_col
+from database.database import db, exams_col, write_admin_log
 
 results_col = db["learning_results"]
 OWNER_KEYS = ("created_by", "teacher_id", "creator_id")
@@ -225,6 +225,7 @@ def build_router(current_user) -> APIRouter:
     def delete_exam(eid: str, user: dict = Depends(staff)):
         e = load_owned(eid, user)
         exams_col.delete_one({"_id": e["_id"]})
+        write_admin_log(user, "delete_exam", None, {"exam_id": str(e.get("exam_id")), "by_role": user.get("role")})
         hub.publish({"type": "exam_deleted", "exam_id": str(e.get("exam_id"))}, roles={"student"})
         return {"ok": True}
 

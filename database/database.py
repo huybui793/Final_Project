@@ -191,6 +191,14 @@ def _write_admin_log(actor, action, target_user_id=None, details=None):
     })
 
 
+def write_admin_log(actor, action, target_user_id=None, details=None):
+    """Ghi nhật ký thao tác quản trị cho các route REST. Lỗi ghi log không làm hỏng thao tác chính."""
+    try:
+        _write_admin_log(actor, action, target_user_id, details)
+    except Exception as exc:
+        print(f"[AUDIT] Không ghi được nhật ký '{action}': {exc}")
+
+
 def admin_list_users(actor_id, search=""):
     """Liệt kê tài khoản cho trang Admin, không trả về mật khẩu."""
     _require_admin(actor_id)

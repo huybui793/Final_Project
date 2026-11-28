@@ -15,3 +15,4 @@ chromadb
 google-genai
 python-pptx
 google-api-python-client
+anthropic

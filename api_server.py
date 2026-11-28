@@ -28,6 +28,7 @@ from typing import Any, Optional
 
 import jwt
 from dotenv import load_dotenv
+from pymongo.errors import DuplicateKeyError
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
@@ -39,10 +40,19 @@ from core.pdf_process import (  # noqa: E402
     add_documents_to_retriever,
     create_retriever,
     create_vector_store,
+    delete_private_documents,
     file_sha256,
     is_file_indexed,
+    list_private_documents,
     load_and_split_pdf,
     mark_file_indexed,
+    tag_documents,
+)
+from core.exam_grading import (  # noqa: E402
+    answers_are_valid,
+    exam_to_quiz,
+    grade,
+    parse_exam,
 )
 from core.rag_pipeline import answer_question  # noqa: E402
 from database.database import (  # noqa: E402
@@ -68,6 +78,19 @@ TOKEN_TTL = timedelta(days=30)
 # Kết quả luyện tập của giao diện web. Dùng collection riêng để không lẫn với
 # quiz_results (dùng cho thống kê chủ đề yếu: topic / is_correct).
 learning_results_col = db["learning_results"]
+
+try:
+    # Mỗi học sinh chỉ có một bài nộp cho mỗi bài kiểm tra. Index này làm cho
+    # việc nộp bài là nguyên tử (hai request đồng thời không thể cùng thành công).
+    # Bài luyện tập (exam_id = None) không bị ràng buộc.
+    learning_results_col.create_index(
+        [("user_id", 1), ("exam_id", 1)],
+        unique=True,
+        partialFilterExpression={"exam_id": {"$type": "string"}},
+        name="uniq_user_exam",
+    )
+except Exception as _exc:  # dữ liệu cũ đang có bản ghi trùng -> xoá bản trùng rồi khởi động lại
+    print(f"[DB] Không tạo được index uniq_user_exam: {_exc}")
 
 app = FastAPI(title="Sử Việt API", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -153,7 +176,7 @@ app.include_router(build_teacher_exams_router(current_user))
 
 from core.admin_api import build_router as build_admin_router  # noqa: E402
 
-app.include_router(build_admin_router(current_user))
+app.include_router(build_admin_router(current_user, on_user_deleted=lambda uid: purge_user_documents(uid)))
 
 from core.admin_students import build_router as build_admin_students_router  # noqa: E402
 
@@ -195,7 +218,10 @@ class ChatBody(BaseModel):
 @app.post("/api/chat")
 def chat(body: ChatBody, user: dict = Depends(current_user)):
     retriever, vector_store = _rag_resources()
-    result = answer_question(retriever, vector_store, body.message.strip())
+    # Mỗi người chỉ truy xuất tài liệu chung + tài liệu riêng của chính mình.
+    result = answer_question(
+        retriever, vector_store, body.message.strip(), owner_id=str(user["user_id"])
+    )
 
     if not isinstance(result, dict):
         return {"answer": str(result), "sources": [], "videos": []}
@@ -232,6 +258,7 @@ log = logging.getLogger("uvicorn.error")
 MAX_PDF_BYTES = 20 * 1024 * 1024
 MAX_PDF_PAGES = 100
 MAX_ACTIVE_DOCS_PER_USER = 3
+MAX_PRIVATE_DOCS_PER_STUDENT = int(os.getenv("MAX_PRIVATE_DOCS_PER_STUDENT", "10"))
 JOB_TTL_SECONDS = 3600
 BATCH_PAGES = 10  # khớp batch_size của add_documents_to_retriever
 SECONDS_PER_BATCH = 10  # ước lượng thời gian nhúng một lô (chưa gồm thời gian chờ nếu chạm quota)
@@ -273,12 +300,19 @@ def _remove_file(path: Optional[str]) -> None:
             pass
 
 
-def _index_document(job_id: str, temp_path: str, file_hash: str, name: str) -> None:
-    """Chạy trong worker nền."""
+def _already_available(file_hash: str, owner_id: Optional[str]) -> bool:
+    """File đã dùng được với người này chưa: có trong kho chung, hoặc đã nạp riêng cho họ."""
+    if is_file_indexed(file_hash, CHROMA_DIR):
+        return True
+    return owner_id is not None and is_file_indexed(file_hash, CHROMA_DIR, owner_id=owner_id)
+
+
+def _index_document(job_id: str, temp_path: str, file_hash: str, name: str, owner_id: Optional[str] = None) -> None:
+    """Chạy trong worker nền. owner_id=None: tài liệu chung (giáo viên); ngược lại: tài liệu riêng."""
     try:
         _update_job(job_id, status="processing")
         # Có thể một job khác vừa nạp cùng file này trong lúc chờ tới lượt.
-        if is_file_indexed(file_hash, CHROMA_DIR):
+        if _already_available(file_hash, owner_id):
             _update_job(job_id, status="duplicate")
             return
 
@@ -293,9 +327,10 @@ def _index_document(job_id: str, temp_path: str, file_hash: str, name: str) -> N
             eta_seconds=math.ceil(len(documents) / BATCH_PAGES) * SECONDS_PER_BATCH,
         )
 
+        tag_documents(documents, owner_id=owner_id, file_hash=file_hash)
         retriever, _ = _rag_resources()
         add_documents_to_retriever(retriever, documents)
-        mark_file_indexed(file_hash, name, CHROMA_DIR)
+        mark_file_indexed(file_hash, name, CHROMA_DIR, owner_id=owner_id)
         _update_job(job_id, status="done", eta_seconds=0)
     except ValueError as exc:  # lỗi do nội dung tài liệu, an toàn để báo lại
         _update_job(job_id, status="error", error=str(exc))
@@ -313,6 +348,9 @@ def upload_document(file: UploadFile = File(...), user: dict = Depends(current_u
         raise HTTPException(415, "Chỉ hỗ trợ tệp PDF.")
 
     user_id = str(user["user_id"])
+    # Giáo viên/quản trị tải vào kho chung (mọi người dùng được). Người dùng khác chỉ
+    # tải vào kho riêng, chỉ họ truy xuất được và có hạn mức số tài liệu.
+    owner_id: Optional[str] = None if user.get("role") in ("teacher", "admin") else user_id
     _prune_jobs()
     with _doc_jobs_lock:
         active = sum(
@@ -321,6 +359,11 @@ def upload_document(file: UploadFile = File(...), user: dict = Depends(current_u
         )
     if active >= MAX_ACTIVE_DOCS_PER_USER:
         raise HTTPException(429, "Bạn đang có nhiều tài liệu được xử lý. Vui lòng chờ xong rồi tải tiếp.")
+    if owner_id is not None and len(list_private_documents(owner_id, CHROMA_DIR)) + active >= MAX_PRIVATE_DOCS_PER_STUDENT:
+        raise HTTPException(
+            429,
+            f"Bạn đã đạt giới hạn {MAX_PRIVATE_DOCS_PER_STUDENT} tài liệu riêng. Hãy xóa bớt tài liệu cũ rồi tải tiếp.",
+        )
 
     fd, temp_path = tempfile.mkstemp(prefix="suviet_upload_", suffix=".pdf")
     try:
@@ -346,7 +389,7 @@ def upload_document(file: UploadFile = File(...), user: dict = Depends(current_u
         "id": uuid.uuid4().hex, "user_id": user_id, "name": name, "status": "queued",
         "pages": None, "eta_seconds": None, "error": None, "updated_at": now,
     }
-    if is_file_indexed(file_hash, CHROMA_DIR):
+    if _already_available(file_hash, owner_id):
         job["status"] = "duplicate"
         _remove_file(temp_path)
         with _doc_jobs_lock:
@@ -355,8 +398,35 @@ def upload_document(file: UploadFile = File(...), user: dict = Depends(current_u
 
     with _doc_jobs_lock:
         _doc_jobs[job["id"]] = job
-    _doc_executor.submit(_index_document, job["id"], temp_path, file_hash, name)
+    _doc_executor.submit(_index_document, job["id"], temp_path, file_hash, name, owner_id)
     return _public_job(job)
+
+
+@app.get("/api/documents")
+def list_my_documents(user: dict = Depends(current_user)):
+    """Tài liệu riêng của người dùng hiện tại (tài liệu chung không liệt kê ở đây)."""
+    return list_private_documents(str(user["user_id"]), CHROMA_DIR)
+
+
+@app.delete("/api/documents/{file_id}")
+def delete_my_document(file_id: str, user: dict = Depends(current_user)):
+    """Xóa một tài liệu riêng của chính người dùng. Không xóa được tài liệu chung hay của người khác."""
+    retriever, vector_store = _rag_resources()
+    removed = delete_private_documents(
+        vector_store, retriever, str(user["user_id"]), CHROMA_DIR, file_hash=file_id
+    )
+    if not removed:
+        raise HTTPException(404, "Không tìm thấy tài liệu của bạn.")
+    return {"ok": True}
+
+
+def purge_user_documents(user_id: str) -> None:
+    """Dọn toàn bộ tài liệu riêng khi tài khoản bị xóa (không làm hỏng thao tác xóa nếu lỗi)."""
+    try:
+        retriever, vector_store = _rag_resources()
+        delete_private_documents(vector_store, retriever, str(user_id), CHROMA_DIR)
+    except Exception:
+        log.exception("Không dọn được tài liệu riêng của %s", user_id)
 
 
 @app.get("/api/documents/{job_id}")
@@ -372,43 +442,6 @@ def document_status(job_id: str, user: dict = Depends(current_user)):
 # ----------------------------------------------------------------------------
 # Bài kiểm tra (exams do giáo viên tạo) và kết quả học tập
 # ----------------------------------------------------------------------------
-def _option_text(option: Any) -> str:
-    return re.sub(r"^[A-Da-d][\.\)]\s*", "", str(option)).strip()
-
-
-def _parse_exam(exam: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """Trả về [(câu gốc trong MongoDB, câu đã chuẩn hoá cho frontend)], bỏ câu lỗi."""
-    pairs = []
-    for raw in exam.get("questions") or []:
-        options = [_option_text(o) for o in raw.get("options") or []]
-        letter = str(raw.get("correct_answer", "")).strip()[:1].upper()
-        answer = ord(letter) - 65 if letter else -1
-        if len(options) < 2 or not 0 <= answer < len(options):
-            continue
-        pairs.append((raw, {
-            "title": str(raw.get("question", "")),
-            "options": options,
-            "answer": answer,
-            "explanation": "",
-        }))
-    return pairs
-
-
-def _exam_to_quiz(exam: dict[str, Any]) -> Optional[dict[str, Any]]:
-    pairs = _parse_exam(exam)
-    if not pairs:
-        return None
-    return {
-        "id": f"exam:{exam['exam_id']}",
-        "title": str(exam.get("title") or "Bài kiểm tra"),
-        "category": "Bài kiểm tra",
-        "level": "Giáo viên giao",
-        "deadline": exam.get("deadline"),
-        "duration": exam.get("duration_minutes"),
-        "questions": [parsed for _, parsed in pairs],
-    }
-
-
 def _deadline_passed(exam: dict[str, Any]) -> bool:
     raw = exam.get("deadline")
     if not raw:
@@ -436,7 +469,7 @@ def list_quizzes(user: dict = Depends(current_user)):
     out = []
     for e in exams:
         try:
-            q = _exam_to_quiz(e)
+            q = exam_to_quiz(e)
         except Exception:
             log.exception("Bỏ qua bài kiểm tra lỗi: %s", e.get("exam_id"))
             continue
@@ -447,37 +480,6 @@ def list_quizzes(user: dict = Depends(current_user)):
     log.info("[quizzes] tổng=%d đã làm=%d trả về=%d", len(exams), len(done), len(out))
     return out
 
-
-
-
-
-@app.get("/api/assignments")
-def list_assignments(user: dict = Depends(current_user)):
-    """Bài giáo viên giao + trạng thái đã làm của học sinh này (cho chuông thông báo)."""
-    rows = list(
-        learning_results_col.find(
-            {"user_id": user["user_id"]}, {"_id": 0, "exam_id": 1, "title": 1}
-        )
-    )
-    done_ids = {str(r["exam_id"]) for r in rows if r.get("exam_id")}
-    out = []
-    for e in get_all_exams():
-        pairs = _parse_exam(e)
-        if not pairs:
-            continue
-        eid = str(e["exam_id"])
-        title = str(e.get("title") or "Bài kiểm tra")
-        out.append({
-            "id": eid,
-            "quiz_id": f"exam:{eid}",
-            "title": title,
-            "question_count": len(pairs),
-            "created_at": _exam_created(e),
-            "deadline": e.get("deadline"),
-            "duration": e.get("duration_minutes"),
-            "done": eid in done_ids,
-        })
-    return out
 
 def _exam_created(e: dict[str, Any]) -> Optional[str]:
     raw = e.get("created_at")
@@ -495,7 +497,7 @@ def list_assignments(user: dict = Depends(current_user)):
     done_ids = _done_exam_ids(user["user_id"])
     out = []
     for e in get_all_exams():
-        pairs = _parse_exam(e)
+        pairs = parse_exam(e)
         if not pairs:
             continue
         eid = str(e["exam_id"])
@@ -518,7 +520,7 @@ class SubmitBody(BaseModel):
 @app.post("/api/quizzes/{exam_id}/submit")
 def submit_quiz(exam_id: str, body: SubmitBody, user: dict = Depends(current_user)):
     exam = get_exam_by_id(exam_id)
-    pairs = _parse_exam(exam) if exam else []
+    pairs = parse_exam(exam) if exam else []
     if not exam or not pairs:
         raise HTTPException(404, "Không tìm thấy bài kiểm tra.")
     if str(exam_id) in _done_exam_ids(user["user_id"]):
@@ -530,25 +532,32 @@ def submit_quiz(exam_id: str, body: SubmitBody, user: dict = Depends(current_use
 
     # Kiểm tra toàn bộ đáp án trước khi ghi bất kỳ thứ gì vào database.
     # -1 nghĩa là câu bỏ trống (khi hết giờ tự nộp).
-    if any(not -1 <= a < len(parsed["options"]) for (_, parsed), a in zip(pairs, body.answers)):
+    if not answers_are_valid(pairs, body.answers):
         raise HTTPException(422, "Đáp án không hợp lệ.")
 
     user_id = user["user_id"]
-    score = 0
+    score, review = grade(pairs, body.answers)
+
+    # "Giành chỗ" trước bằng insert có unique index: nếu hai request nộp cùng lúc,
+    # chỉ một request thành công, request còn lại nhận 409 và không ghi gì thêm.
+    try:
+        result = _store_result(
+            user_id, str(exam.get("title") or "Bài kiểm tra"), score, len(pairs), exam_id=str(exam_id)
+        )
+    except DuplicateKeyError:
+        raise HTTPException(409, "Bạn đã nộp bài kiểm tra này rồi.")
+
     saved_answers: dict[str, str] = {}
-    for i, ((raw, parsed), picked) in enumerate(zip(pairs, body.answers)):
-        correct = picked == parsed["answer"]
-        score += int(correct)
+    for i, ((raw, _parsed), item) in enumerate(zip(pairs, review)):
+        picked = item["picked"]
         # Giữ nguyên hành vi của app.py: thống kê chủ đề yếu + lưu đáp án đã chọn.
-        save_quiz_result(user_id, raw.get("topic", "Lịch sử"), raw["question"], correct)
+        save_quiz_result(user_id, raw.get("topic", "Lịch sử"), raw["question"], item["correct"])
         saved_answers[str(i)] = raw["options"][picked] if picked >= 0 else ""
 
     submit_exam(exam_id, user_id, saved_answers, score, len(pairs))
-    result = _store_result(
-        user_id, str(exam.get("title") or "Bài kiểm tra"), score, len(pairs), exam_id=str(exam_id)
-    )
     hub.publish({"type": "submitted", "exam_id": str(exam_id)}, user_ids={str(user_id)})
-    return result
+    # Đáp án đúng và lời giải chỉ được trả về sau khi đã nộp bài.
+    return {**result, "review": review}
 
 
 class ResultBody(BaseModel):
