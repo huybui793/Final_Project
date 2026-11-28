@@ -70,3 +70,11 @@
 .tl-drawer .x{display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--line);border-radius:50%}
 .tl-facts small{font:12px var(--sans);letter-spacing:0;text-transform:none;color:var(--soft)}
 @media(max-width:680px){.tl-top{flex-direction:column;gap:0}.tl-help{margin-top:14px}.tl-sel{border-left:0;padding-left:0}}
+
+.tl-intro{margin:6px 0 22px;padding-top:20px;border-top:1px solid var(--line)}
+.tl-intro h3{margin:0 0 12px;font-size:20px}
+.tl-intro .txt p{margin:0 0 10px;font-size:13.5px;line-height:1.8;color:var(--soft)}
+.tl-intro .muted{margin:0;font-size:13px;line-height:1.7;color:var(--soft)}
+.tl-intro .src{margin:10px 0 0;font-size:11px;line-height:1.6;color:var(--soft)}
+.tl-intro .src a{color:var(--rose);text-decoration:underline;text-underline-offset:2px}
+

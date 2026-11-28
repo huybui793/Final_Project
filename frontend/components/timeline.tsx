@@ -7,6 +7,37 @@ import type {TLEvent} from '@/lib/timeline-data'
 import './timeline.css'
 
 const fold=(s:string)=>s.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replace(/đ/g,'d')
+
+type Intro={title:string;url:string;text:string}
+const introCache=new Map<string,Intro|null>()
+const stop=new Set(['cua','va','la','o','tai','the','nam','cac','mot','tu','den','khoi','nghia','tran','nha'])
+const toks=(t:string)=>fold(t).split(/[^a-z0-9]+/).filter(w=>w.length>1&&!stop.has(w))
+// Giới thiệu lấy từ Wikipedia tiếng Việt (CC BY-SA 4.0). Chỉ nhận bài có tiêu đề trùng ý với mục để tránh hiện nhầm.
+function useIntro(e:TLEvent|undefined){
+  const [st,setSt]=useState<{id:string;data:Intro|null;loading:boolean}>({id:'',data:null,loading:false})
+  useEffect(()=>{
+    if(!e)return
+    const id=e.id
+    if(introCache.has(id)){setSt({id,data:introCache.get(id)||null,loading:false});return}
+    setSt({id,data:null,loading:true})
+    const ac=new AbortController()
+    const q=encodeURIComponent(e.title.replace(/\(.*?\)/g,'').trim())
+    fetch(`https://vi.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${q}&gsrlimit=4&prop=extracts%7Cinfo&exintro=1&explaintext=1&exlimit=4&inprop=url&format=json&formatversion=2&origin=*`,{signal:ac.signal})
+      .then(r=>r.json()).then(j=>{
+        const pages:{title:string;fullurl:string;extract?:string;index:number}[]=(j?.query?.pages||[]).slice().sort((a:{index:number},b:{index:number})=>a.index-b.index)
+        const want=toks(e.title)
+        const hit=pages.find(pg=>{
+          if(!pg.extract||pg.extract.length<80)return false
+          const have=new Set(toks(pg.title));const common=want.filter(w=>have.has(w)).length
+          return want.length>0&&common/want.length>=0.6
+        })
+        const data=hit?{title:hit.title,url:hit.fullurl,text:hit.extract!.trim().split(/\n+/).slice(0,3).join('\n')}:null
+        introCache.set(id,data);setSt({id,data,loading:false})
+      }).catch(err=>{if(err?.name!=='AbortError'){introCache.set(id,null);setSt({id,data:null,loading:false})}})
+    return()=>ac.abort()
+  },[e?.id])  // eslint-disable-line react-hooks/exhaustive-deps
+  return e&&st.id===e.id?st:{id:'',data:null,loading:!!e}
+}
 /** Chọn chữ sáng hoặc tối, cái nào tương phản hơn với nền màu `hex`. */
 function onColor(hex:string){
   const [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=.03928?v/12.92:Math.pow((v+.055)/1.055,2.4))
@@ -115,6 +146,7 @@ export function Timeline({initialId,initialPeriod}:{initialId?:string;initialPer
   useEffect(()=>{if(activeId&&rows.some(r=>r.id===activeId)){const t=setTimeout(()=>writeSaved(activeId),600);return()=>clearTimeout(t)}},[activeId,rows])
 
   const chosen=EVENTS.find(e=>e.id===sel)
+  const intro=useIntro(chosen)
   const chosenIdx=rows.findIndex(r=>r.id===sel)
   const near=active?EVENTS.filter(e=>e.id!==active.id).sort((a,b)=>Math.abs(a.year-active.year)-Math.abs(b.year-active.year)).slice(0,3).sort((a,b)=>a.year-b.year):[]
   const savedEv=saved&&saved!==active?.id?rows.find(r=>r.id===saved):undefined
@@ -230,6 +262,7 @@ export function Timeline({initialId,initialPeriod}:{initialId?:string;initialPer
       {pop==='help'?<ol>{HELP.map(([t,d])=><li key={t}><b>{t}</b><p>{d}</p></li>)}</ol>
         :<div className="body">
           <p>Các mục được biên soạn cho mục đích học tập, dựa trên giáo trình và tư liệu phổ biến. Niên đại cổ và các mốc dựa trên truyền thuyết hoặc khảo cổ học mang tính ước chừng; những mục như vậy có nhãn "Có ghi chú niên đại".</p>
+          <p>Phần bổ sung (khoảng 190 mục) được biên soạn lại bằng tiếng Việt từ niên biểu “Timeline of Vietnamese history” trên Wikipedia (giấy phép CC BY-SA 4.0). Tiêu đề và tóm tắt đã được diễn đạt lại và có thể chưa trùng khớp từng chữ với bản gốc.</p>
           <p>Năm trước Công nguyên (TCN) được hiển thị là số âm khi lọc theo khoảng năm. Đây không phải nguồn tra cứu học thuật gốc: hãy đối chiếu với sách giáo khoa hoặc tài liệu của giáo viên khi làm bài.</p>
         </div>}
     </div></>}
@@ -247,6 +280,12 @@ export function Timeline({initialId,initialPeriod}:{initialId?:string;initialPer
       <small className="kick" style={{color:`color-mix(in srgb,${catOf(chosen.cat).color} 62%,var(--ink))`}}>{dateLabel(chosen)}</small>
       <h2>{chosen.title}</h2><p className="lead">{chosen.summary}</p>
       <span className="chip" style={{'--c':catOf(chosen.cat).color} as CSSProperties}><i/>{catOf(chosen.cat).label}</span>
+      <section className="tl-intro"><h3>Giới thiệu</h3>
+        {intro.loading?<p className="muted">Đang tải phần giới thiệu…</p>
+          :intro.data?<><div className="txt">{intro.data.text.split('\n').map((l,i)=><p key={i}>{l}</p>)}</div>
+            <p className="src">Nguồn: <a href={intro.data.url} target="_blank" rel="noreferrer">{intro.data.title}</a> · Wikipedia tiếng Việt · CC BY-SA 4.0. Nội dung được lấy tự động theo tên mục; hãy đối chiếu với giáo trình.</p></>
+          :<p className="muted">Chưa có bài giới thiệu chi tiết cho mục này. Bạn có thể hỏi trợ lý AI để được giải thích dựa trên tài liệu đã nạp.</p>}
+      </section>
       <dl className="tl-facts"><dt>Niên đại</dt><dd>{dateLabel(chosen)}</dd><dt>Thời kỳ</dt><dd>{periodOf(chosen.year).title} <small>({periodOf(chosen.year).range})</small></dd><dt>Thể loại</dt><dd>{catOf(chosen.cat).label}</dd><dt>Loại mục</dt><dd>{chosen.end!=null?'Giai đoạn':'Sự kiện'}{chosen.featured?' · Nổi bật':''}</dd>{chosen.note&&<><dt>Ghi chú</dt><dd>{chosen.note}</dd></>}</dl>
       <Link className="btn primary" href="/ai">Hỏi trợ lý AI</Link>
     </aside></>}
