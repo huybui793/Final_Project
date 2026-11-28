@@ -59,13 +59,15 @@ export function Chat({suggestions}: {suggestions: string[]}) {
   const seq = useRef(0)
   const dragDepth = useRef(0)
   docsRef.current = docs
+  // Đang tải lên hoặc nạp PDF: chưa cho đặt câu hỏi vì trợ lý chưa có đủ tư liệu.
+  const indexing = docs.some(d => d.phase === 'uploading' || d.phase === 'queued' || d.phase === 'processing')
 
   useEffect(() => {
     if (turns.length) end.current?.scrollIntoView({block: 'nearest'})
   }, [turns])
 
   async function send(t: string) {
-    if (busy || !t.trim()) return
+    if (busy || indexing || !t.trim()) return
     setBusy(true)
     setText('')
     setStatus('')
@@ -255,7 +257,7 @@ export function Chat({suggestions}: {suggestions: string[]}) {
           .filter(s => !turns.some(t => t.text === s))
           .slice(0, turns.length ? 2 : 4)
           .map(s => (
-            <button disabled={busy} key={s} onClick={() => send(s)}>
+            <button disabled={busy || indexing} key={s} onClick={() => send(s)}>
               {s}
             </button>
           ))}
@@ -324,7 +326,8 @@ export function Chat({suggestions}: {suggestions: string[]}) {
             maxLength={2000}
             rows={2}
             aria-label="Câu hỏi của bạn"
-            placeholder="Bạn muốn tìm hiểu điều gì về lịch sử Việt Nam?"
+            placeholder={indexing ? 'Đang nạp tài liệu, vui lòng chờ xong rồi đặt câu hỏi…' : 'Bạn muốn tìm hiểu điều gì về lịch sử Việt Nam?'}
+            disabled={indexing}
             value={text}
             onChange={e => setText(e.target.value)}
             onPaste={e => {
@@ -341,7 +344,7 @@ export function Chat({suggestions}: {suggestions: string[]}) {
               }
             }}
           />
-          <button className="btn primary" aria-label="Gửi câu hỏi" disabled={busy || !text.trim()}>
+          <button className="btn primary" aria-label="Gửi câu hỏi" disabled={busy || indexing || !text.trim()}>
             <ArrowUp size={20} />
           </button>
         </form>

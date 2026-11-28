@@ -102,7 +102,9 @@ def create_retriever(vector_store, store_directory="parent_docs_store"):
     return retriever
 
 
-def add_documents_to_retriever(retriever, documents, batch_size=3, delay=20, max_retries=5):
+def add_documents_to_retriever(retriever, documents, batch_size=10, delay=0, max_retries=5):
+    # delay=0: không nghỉ cố định giữa các lô. Khi chạm quota (429) vòng retry bên dưới
+    # tự chờ 30s, 60s... rồi thử lại. Lô lỗi chưa được ghi vào vector store nên thử lại an toàn.
     total = len(documents)
     for i in range(0, total, batch_size):
         batch = documents[i:i + batch_size]

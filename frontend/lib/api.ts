@@ -3,6 +3,7 @@ import {cookies} from 'next/headers'
 import type {ManagedExam,ExamDetail} from './types'
 import type {AdminAccount,AdminExam,AdminOverview,ExamReport,AdminStudent,StudentDetail,AdminInsights,AdminAnalytics} from './types'
 import type {Assignment} from './types'
+import {EVENTS as TL_EVENTS} from './timeline-data'
 import type {Period,Entry,SearchHit,Question,Quiz,Result,Person,Profile,DocJob,AdminUser,TeacherExam} from './types'
 const API=process.env.API_URL||'http://127.0.0.1:8000'
 const SESSION='sv-session'
@@ -29,7 +30,7 @@ export async function getHistoricalLocations(){return places}
 export async function getLibraryResources(){return resources}
 export async function getArchiveStats(){return [472,100,32]}
 export async function getCurrentUser():Promise<Profile|null>{const t=await token();if(!t)return null;try{return await call<Profile>('/api/me',{token:t})}catch{return null}}
-export async function searchHistory(q:string):Promise<SearchHit[]>{const hits=[...events.map(e=>({title:e.title,category:'Sự kiện',href:'/timeline?id='+e.id})),...resources.map(e=>({title:e.title,category:'Tư liệu',href:'/library?id='+e.id})),...periods.map(p=>({title:p.title,category:'Thời kỳ',href:'/timeline?period='+encodeURIComponent(p.title)})),...[...people,...places].map((p,i)=>({title:p.name,category:i<people.length?'Nhân vật':'Địa danh',href:'/atlas?name='+encodeURIComponent(p.name)}))];return hits.filter(e=>norm(e.title).includes(norm(q.trim()))).slice(0,15)}
+export async function searchHistory(q:string):Promise<SearchHit[]>{const hits=[...TL_EVENTS.map(e=>({title:e.title,category:'Sự kiện',href:'/timeline?id='+e.id})),...resources.map(e=>({title:e.title,category:'Tư liệu',href:'/library?id='+e.id})),...periods.map(p=>({title:p.title,category:'Thời kỳ',href:'/timeline?period='+encodeURIComponent(p.title)})),...[...people,...places].map((p,i)=>({title:p.name,category:i<people.length?'Nhân vật':'Địa danh',href:'/atlas?name='+encodeURIComponent(p.name)}))];return hits.filter(e=>norm(e.title).includes(norm(q.trim()))).slice(0,15)}
 export async function getSuggestions(){return ['Vì sao chiến thắng Bạch Đằng năm 938 có ý nghĩa đặc biệt?','Kể cho tôi về triều đại nhà Trần.','So sánh phong trào Cần Vương và Đông Du.','Tóm tắt chiến dịch Điện Biên Phủ.']}
 export async function sendAIMessage(text:string){const t=await token();if(!t)return 'Vui lòng đăng nhập để trò chuyện với trợ lý lịch sử.';const r=await call<{answer:string;sources:string[];videos:{title:string;url:string}[]}>('/api/chat',{method:'POST',body:{message:text.slice(0,2000)},token:t,timeout:90000});let out=r.answer;if(r.sources.length)out+='\n\nNguồn tư liệu: '+r.sources.join('; ');if(r.videos.length)out+='\n\nVideo tham khảo:\n'+r.videos.map(v=>`• ${v.title} — ${v.url}`).join('\n');return out}
 const questions:Question[]=events.slice(0,10).map((e,i)=>({title:`${e.title} diễn ra vào năm nào?`,options:[String(e.year-10),String(e.year),String(e.year+2),String(e.year+10)].sort((a,b)=>Number(a)% (i+5)-Number(b)%(i+5)),answer:0,explanation:e.description})).map((q,i)=>({...q,answer:q.options.indexOf(events[i].date)}))

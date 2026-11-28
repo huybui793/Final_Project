@@ -5,6 +5,7 @@ import re
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
 
+from core.history_nlu import alias_hits_in_text, alias_note, analyze_query
 from core.ytb_process import search_youtube_videos
 
 load_dotenv()
@@ -42,7 +43,7 @@ def tokenize(text):
     return set(re.findall(r"[^\W_]+", str(text).lower()))
 
 
-def check_relevance(vector_store, query, raise_on_error=False):
+def check_relevance(vector_store, query, raise_on_error=False, analysis=None):
     """
     Kiểm tra câu hỏi có liên quan đến tài liệu trong vector store không.
 
@@ -50,11 +51,17 @@ def check_relevance(vector_store, query, raise_on_error=False):
     1. Distance score của kết quả tìm kiếm.
     2. Mức độ trùng khớp từ khóa đặc trưng.
 
+    3. Tên gọi khác (alias) của nhân vật/triều đại/sự kiện: tài liệu ghi
+       "Quang Trung" vẫn khớp câu hỏi "Nguyễn Huệ".
+
     Trả về True nếu câu hỏi có đủ dấu hiệu liên quan.
     """
+    analysis = analysis or analyze_query(query)
+
     try:
+        # Tìm bằng câu hỏi đã mở rộng alias; từ khóa vẫn tính trên câu gốc.
         results = vector_store.similarity_search_with_score(
-            query,
+            analysis.expanded,
             k=2,
         )
     except Exception as exc:
@@ -89,15 +96,21 @@ def check_relevance(vector_store, query, raise_on_error=False):
     # Với cấu hình hiện tại, distance càng thấp càng gần.
     best_distance = min(float(score) for doc, score in results)
 
+    # Một nhóm alias khớp trong tài liệu là bằng chứng mạnh (tên riêng), nên
+    # đủ thay cho yêu cầu "trùng ít nhất 2 từ khóa".
+    alias_hits = alias_hits_in_text(analysis.groups, document_text)
+
     is_relevant = (
         best_distance <= MAX_DISTANCE
-        and len(matched_words) >= 2
+        and (len(matched_words) >= 2 or alias_hits >= 1)
     )
 
     print("\n========== DEBUG RELEVANCE ==========")
     print("Query:", query)
     print("Specific words:", sorted(specific_words))
     print("Matched words:", sorted(matched_words))
+    print("Alias hits:", alias_hits, [g.canonical for g in analysis.groups])
+    print("Time hint:", analysis.time_hint.as_dict())
     print("Best distance:", round(best_distance, 4))
     print("Relevant:", is_relevant)
     print("=====================================\n")
@@ -147,19 +160,45 @@ def youtube_fallback(query):
 # SINH CÂU TRẢ LỜI TỪ TÀI LIỆU
 # ============================================================
 
-def _format_source(metadata):
-    """Tên file + số trang để hiển thị nguồn trích dẫn."""
-    source = metadata.get("source") or metadata.get("file_path")
-    if not source:
-        return None
+def _page_ranges(pages):
+    """[1, 2, 3, 7] -> "1–3, 7"."""
+    pages = sorted(set(pages))
+    parts, start, prev = [], None, None
+    for p in pages + [None]:
+        if start is None:
+            start = prev = p
+        elif p is not None and p == prev + 1:
+            prev = p
+        else:
+            parts.append(str(start) if start == prev else f"{start}–{prev}")
+            start = prev = p
+    return ", ".join(parts)
 
-    name = os.path.basename(str(source).replace("\\", "/"))
-    page = metadata.get("page")
 
-    # PyPDFLoader đánh số trang từ 0.
-    if isinstance(page, int):
-        return f"{name} (trang {page + 1})"
-    return name
+def _format_sources(metadatas):
+    """
+    Gộp nguồn trích dẫn theo file:
+    "a.pdf (trang 1, 3, 7); b.pdf (trang 2–4)".
+    """
+    files = {}  # tên file -> tập số trang; giữ thứ tự xuất hiện đầu tiên
+
+    for metadata in metadatas:
+        source = metadata.get("source") or metadata.get("file_path")
+        if not source:
+            continue
+
+        name = os.path.basename(str(source).replace("\\", "/"))
+        pages = files.setdefault(name, set())
+
+        # PyPDFLoader đánh số trang từ 0.
+        page = metadata.get("page")
+        if isinstance(page, int):
+            pages.add(page + 1)
+
+    return [
+        f"{name} (trang {_page_ranges(pages)})" if pages else name
+        for name, pages in files.items()
+    ]
 
 
 def _dedupe_documents(documents):
@@ -175,9 +214,9 @@ def _dedupe_documents(documents):
     return unique
 
 
-def generate_rag_answer(retriever, query):
+def generate_rag_answer(retriever, query, search_query=None, note=""):
     """Truy xuất tài liệu cha và dùng Gemini tạo câu trả lời."""
-    documents = retriever.invoke(query)
+    documents = retriever.invoke(search_query or query)
 
     if not documents:
         return {
@@ -193,7 +232,7 @@ def generate_rag_answer(retriever, query):
     selected_documents = _dedupe_documents(documents)[:3]
 
     context_parts = []
-    sources = []
+    metadatas = []
 
     for index, doc in enumerate(selected_documents, start=1):
         content = getattr(doc, "page_content", "")
@@ -203,11 +242,9 @@ def generate_rag_answer(retriever, query):
                 f"[Tài liệu {index}]\n{content}"
             )
 
-        metadata = getattr(doc, "metadata", {}) or {}
-        source = _format_source(metadata)
+        metadatas.append(getattr(doc, "metadata", {}) or {})
 
-        if source and source not in sources:
-            sources.append(source)
+    sources = _format_sources(metadatas)
 
     context = "\n\n".join(context_parts)
 
@@ -217,6 +254,8 @@ def generate_rag_answer(retriever, query):
             "answer": "Không đọc được nội dung từ tài liệu truy xuất.",
             "source": "",
         }
+
+    note = f"- {note}\n" if note else ""
 
     prompt = f"""
 Bạn là trợ lý học tập môn Lịch sử.
@@ -229,7 +268,7 @@ Quy tắc:
 - Nếu tài liệu không đủ thông tin để trả lời, hãy nói rõ điều đó.
 - Trình bày bằng tiếng Việt, rõ ràng, dễ hiểu.
 - Có thể dùng các gạch đầu dòng khi phù hợp.
-
+{note}
 NỘI DUNG TÀI LIỆU:
 {context}
 
@@ -261,7 +300,7 @@ CÂU TRẢ LỜI:
         return {
             "type": "rag_answer",
             "answer": str(answer),
-            "source": ", ".join(sources),
+            "source": "; ".join(sources),
         }
 
     except Exception as exc:
@@ -273,7 +312,7 @@ CÂU TRẢ LỜI:
                 "Đã tìm thấy tài liệu liên quan nhưng chưa thể tạo "
                 "câu trả lời. Vui lòng thử lại sau."
             ),
-            "source": ", ".join(sources),
+            "source": "; ".join(sources),
             "error": str(exc),
         }
 
@@ -297,12 +336,16 @@ def answer_question(retriever, vector_store, query):
             "source": "",
         }
 
+    analysis = analyze_query(query)
+
     print("\n========== DEBUG RAG ==========")
     print("DEBUG query:", query)
+    if analysis.expanded != query:
+        print("DEBUG expanded:", analysis.expanded)
 
     try:
         is_relevant = check_relevance(
-            vector_store, query, raise_on_error=True
+            vector_store, query, raise_on_error=True, analysis=analysis
         )
     except Exception as exc:
         # Không đẩy sang YouTube: người dùng cần biết hệ thống đang lỗi.
@@ -319,7 +362,17 @@ def answer_question(retriever, vector_store, query):
     print("================================\n")
 
     if is_relevant:
-        result = generate_rag_answer(retriever, query)
-        return result
+        result = generate_rag_answer(
+            retriever,
+            query,
+            search_query=analysis.expanded,
+            note=alias_note(analysis.groups),
+        )
+    else:
+        result = youtube_fallback(query)
 
-    return youtube_fallback(query)
+    # Giao diện có thể dùng để gợi ý "Xem trên dòng thời gian" (năm / khoảng năm).
+    if isinstance(result, dict) and analysis.time_hint:
+        result["time_hint"] = analysis.time_hint.as_dict()
+
+    return result

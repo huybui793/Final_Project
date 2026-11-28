@@ -224,7 +224,7 @@ def chat(body: ChatBody, user: dict = Depends(current_user)):
 # ----------------------------------------------------------------------------
 # Dùng lại đúng luồng của app.py (Streamlit): băm SHA-256 để không nạp trùng,
 # load_and_split_pdf -> add_documents_to_retriever -> mark_file_indexed.
-# Việc nạp chạy nền vì add_documents_to_retriever nghỉ 20 giây sau mỗi 3 trang
+# Việc nạp chạy nền vì tài liệu dài có thể phải chờ khi chạm quota embedding (retry có backoff)
 # (tránh vượt quota embedding của Gemini), nên tài liệu dài có thể mất vài phút.
 # Frontend gửi file rồi hỏi lại trạng thái bằng GET /api/documents/{id}.
 log = logging.getLogger("uvicorn.error")
@@ -233,8 +233,8 @@ MAX_PDF_BYTES = 20 * 1024 * 1024
 MAX_PDF_PAGES = 100
 MAX_ACTIVE_DOCS_PER_USER = 3
 JOB_TTL_SECONDS = 3600
-BATCH_PAGES = 3  # khớp batch_size của add_documents_to_retriever
-SECONDS_PER_BATCH = 20  # khớp delay của add_documents_to_retriever
+BATCH_PAGES = 10  # khớp batch_size của add_documents_to_retriever
+SECONDS_PER_BATCH = 10  # ước lượng thời gian nhúng một lô (chưa gồm thời gian chờ nếu chạm quota)
 CHROMA_DIR = str(PROJECT_ROOT / "chroma_db")  # cùng nơi lưu manifest với app.py
 
 _ACTIVE_STATUSES = ("queued", "processing")
