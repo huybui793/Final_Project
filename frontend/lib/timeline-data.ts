@@ -3,12 +3,13 @@ export type Cat = { id: string; label: string; color: string }
 export type TLEvent = { id: string; year: number; end: number | null; title: string; cat: string; featured: boolean; summary: string; note?: string; period: string }
 
 export const CATS: Cat[] = [
-  { id: 'dyn', label: 'Triều đại', color: '#b5483f' },
-  { id: 'war', label: 'Chiến tranh', color: '#7c6f64' },
-  { id: 'pol', label: 'Chính trị', color: '#2f7d7a' },
-  { id: 'cul', label: 'Văn hóa & khảo cổ', color: '#8a4f9e' },
-  { id: 'eco', label: 'Kinh tế & xã hội', color: '#b07d2a' },
-  { id: 'dip', label: 'Ngoại giao', color: '#3f6fa8' },
+  // Bảng màu dịu, hợp với tông nâu - hồng đất - kem của giao diện (không dùng màu bão hòa).
+  { id: 'dyn', label: 'Triều đại', color: '#c9a06a' },
+  { id: 'war', label: 'Chiến tranh', color: '#b4584f' },
+  { id: 'pol', label: 'Chính trị', color: '#7c9885' },
+  { id: 'cul', label: 'Văn hóa & khảo cổ', color: '#a07a94' },
+  { id: 'eco', label: 'Kinh tế & xã hội', color: '#8d857a' },
+  { id: 'dip', label: 'Ngoại giao', color: '#6f8ba3' },
 ]
 
 export const PERIODS = [
