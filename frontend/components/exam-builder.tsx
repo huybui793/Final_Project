@@ -1,7 +1,8 @@
 'use client'
 import {useState,useTransition} from 'react'
 import {useRouter} from 'next/navigation'
-import {Trash2,Sparkles,Send} from 'lucide-react'
+import {Trash2,Sparkles,Send,ShieldCheck,Dumbbell} from 'lucide-react'
+import './exam-modes.css'
 import {teacherPublishExam} from '@/lib/api'
 import type {Question} from '@/lib/types'
 
@@ -17,6 +18,7 @@ export function ExamBuilder(){
   const [title,setTitle]=useState('')
   const [deadline,setDeadline]=useState('')
   const [duration,setDuration]=useState('')
+  const [mode,setMode]=useState<'test'|'practice'>('test')
   const [qs,setQs]=useState<Question[]>([])
   const [busy,setBusy]=useState(false)
   const [err,setErr]=useState('')
@@ -56,6 +58,7 @@ export function ExamBuilder(){
     if(!qs.length){setErr('Bài kiểm tra cần ít nhất 1 câu hỏi.');return}
     if(deadline&&new Date(deadline).getTime()<=Date.now()){setErr('Hạn nộp phải ở thời điểm trong tương lai.');return}
     let mins:number|null=null
+    if(mode==='test'&&!duration.trim()){setErr('Bài kiểm tra cần đặt thời gian làm bài (từ 1 đến 300 phút).');return}
     if(duration.trim()){
       mins=Number(duration)
       if(!Number.isInteger(mins)||mins<1||mins>300){setErr('Thời gian làm bài phải là số phút từ 1 đến 300.');return}
@@ -64,7 +67,7 @@ export function ExamBuilder(){
     if(bad>=0){setErr(`Câu ${bad+1} chưa điền đủ nội dung.`);return}
     setErr('')
     start(async()=>{
-      const r=await teacherPublishExam(title.trim(),qs,deadline?new Date(deadline).toISOString():null,mins)
+      const r=await teacherPublishExam(title.trim(),qs,deadline?new Date(deadline).toISOString():null,mins,mode)
       if(r.error){setErr(r.error);return}
       router.push('/teacher');router.refresh()
     })
@@ -98,11 +101,23 @@ export function ExamBuilder(){
 
   return <>
     <div className="tile exam-form" style={{maxWidth:'none'}}>
-      <label>Tên bài kiểm tra
+      <fieldset className="mode-pick"><legend>Loại bài</legend>
+        <label className={'mode-card'+(mode==='test'?' on':'')}>
+          <input type="radio" name="mode" checked={mode==='test'} onChange={()=>setMode('test')}/>
+          <ShieldCheck size={20}/><b>Bài kiểm tra</b>
+          <span>Học sinh vào làm sẽ bị khóa: có đồng hồ đếm ngược trên đầu, rời tab hoặc thoát toàn màn hình sẽ bị cảnh báo và quá 3 lần thì tự nộp bài. Bắt buộc đặt thời gian.</span>
+        </label>
+        <label className={'mode-card'+(mode==='practice'?' on':'')}>
+          <input type="radio" name="mode" checked={mode==='practice'} onChange={()=>setMode('practice')}/>
+          <Dumbbell size={20}/><b>Luyện tập</b>
+          <span>Làm bình thường, có thể chuyển tab. Chỉ có đồng hồ đếm ngược nếu bạn đặt thời gian.</span>
+        </label>
+      </fieldset>
+      <label>Tên bài
         <input className="field" value={title} onChange={e=>setTitle(e.target.value)}/>
       </label>
       <div className="exam-row">
-        <label>Thời gian làm bài (phút, để trống nếu không giới hạn)
+        <label>{mode==='test'?'Thời gian làm bài (phút, bắt buộc)':'Thời gian làm bài (phút, để trống nếu không giới hạn)'}
           <input className="field" type="number" min={1} max={300} step={1} placeholder="Ví dụ: 15" value={duration} onChange={e=>setDuration(e.target.value)}/>
         </label>
         <label>Hạn nộp (để trống nếu không giới hạn)
@@ -132,7 +147,7 @@ export function ExamBuilder(){
 
     {err&&<p role="alert" className="exam-err">{err}</p>}
     <div className="actions">
-      <button className="btn primary" disabled={pending} onClick={publish}><Send size={16}/>{pending?'Đang đăng…':'Đăng bài kiểm tra'}</button>
+      <button className="btn primary" disabled={pending} onClick={publish}><Send size={16}/>{pending?'Đang đăng…':mode==='test'?'Đăng bài kiểm tra':'Đăng bài luyện tập'}</button>
       <button className="btn" disabled={pending} onClick={()=>{setQs([]);setErr('')}}>Tạo lại</button>
     </div>
   </>

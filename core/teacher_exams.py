@@ -85,6 +85,10 @@ class ExamBody(BaseModel):
     questions: list[dict]
     deadline: Optional[str] = None
     duration_minutes: Optional[int] = None
+    mode: str = "practice"  # "test" = bài kiểm tra (khóa tab, có giờ) | "practice" = luyện tập
+
+
+EXAM_MODES = ("test", "practice")
 
 
 def build_router(current_user) -> APIRouter:
@@ -149,6 +153,11 @@ def build_router(current_user) -> APIRouter:
         duration = body.duration_minutes
         if duration is not None and not 1 <= duration <= 300:
             raise HTTPException(status_code=400, detail="Thời gian làm bài phải từ 1 đến 300 phút.")
+        mode = body.mode if body.mode in EXAM_MODES else None
+        if mode is None:
+            raise HTTPException(status_code=400, detail="Loại bài không hợp lệ.")
+        if mode == "test" and duration is None:
+            raise HTTPException(status_code=400, detail="Bài kiểm tra cần đặt thời gian làm bài.")
         exams_col.insert_one({
             "exam_id": uuid.uuid4().hex,
             "title": title,
@@ -156,6 +165,7 @@ def build_router(current_user) -> APIRouter:
             "created_at": now_iso(),
             "deadline": deadline,
             "duration_minutes": duration,
+            "mode": mode,
             "questions": [
                 {
                     "question": q["title"],
@@ -168,7 +178,7 @@ def build_router(current_user) -> APIRouter:
             ],
         })
         hub.publish(
-            {"type": "exam_published", "title": title, "deadline": deadline, "duration": duration},
+            {"type": "exam_published", "title": title, "deadline": deadline, "duration": duration, "mode": mode},
             roles={"student"},
         )
         return {"ok": True}
@@ -186,6 +196,7 @@ def build_router(current_user) -> APIRouter:
                 "created_at": r.get("created_at"),
                 "deadline": r.get("deadline"),
                 "duration_minutes": r.get("duration_minutes"),
+                "mode": r.get("mode") or "practice",
             }
             for r in rows
         ]

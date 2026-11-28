@@ -419,13 +419,14 @@ def get_exam_by_id(exam_id):
     return exams_col.find_one({"exam_id": exam_id})
 
 
-def submit_exam(exam_id, student_id, answers, score, total):
+def submit_exam(exam_id, student_id, answers, score, total, leaves=0):
     exam_submissions_col.insert_one({
         "exam_id": exam_id,
         "student_id": student_id,
         "answers": answers,
         "score": score,
         "total": total,
+        "leaves": leaves,
         "submitted_at": now_iso(),
     })
 

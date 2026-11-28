@@ -38,10 +38,12 @@ def exam_to_quiz(exam: dict[str, Any]) -> Optional[dict[str, Any]]:
     pairs = parse_exam(exam)
     if not pairs:
         return None
+    mode = "test" if exam.get("mode") == "test" else "practice"
     return {
         "id": f"exam:{exam['exam_id']}",
         "title": str(exam.get("title") or "Bài kiểm tra"),
-        "category": "Bài kiểm tra",
+        "category": "Bài kiểm tra" if mode == "test" else "Luyện tập",
+        "mode": mode,
         "level": "Giáo viên giao",
         "deadline": exam.get("deadline"),
         "duration": exam.get("duration_minutes"),
