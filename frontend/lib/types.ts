@@ -2,8 +2,11 @@ export interface Period { id:string; title:string; date:string; image:string }
 export interface Entry extends Period { period:string; category:string; description:string; year:number; source:string }
 export interface SearchHit { title:string; category:string; href:string }
 export interface Question { title:string; options:string[]; answer:number; explanation:string }
-export interface Quiz { id:string; title:string; category:string; level:string; questions:Question[]; deadline?:string|null; duration?:number|null }
-export interface Result { title:string; score:number; total:number; date:string }
+// Bài kiểm tra giáo viên giao (id 'exam:…') không kèm đáp án: server chấm và trả `review` sau khi nộp.
+export interface PlayQuestion { title:string; options:string[]; answer?:number; explanation?:string }
+export interface Quiz { id:string; title:string; category:string; level:string; questions:PlayQuestion[]; deadline?:string|null; duration?:number|null }
+export interface ReviewItem { picked:number; correct:boolean; correct_answer:number; explanation:string }
+export interface Result { title:string; score:number; total:number; date:string; review?:ReviewItem[] }
 export interface Person {name:string; description:string}
 export interface Profile {id:string; name:string; role:'student'|'teacher'|'admin'}
 export interface DocJob { id:string; name:string; status:'queued'|'processing'|'done'|'duplicate'|'error'; pages:number|null; eta_seconds:number|null; error:string|null }

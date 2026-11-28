@@ -177,25 +177,31 @@ def build_index(pdfs, chroma_dir, parent_dir, rebuild):
 
 
 def probe(vector_store, query):
-    """Lấy các đại lượng mà check_relevance dùng để quyết định (cùng logic, không in debug)."""
-    from core.rag_pipeline import STOP_WORDS, tokenize
-    results = vector_store.similarity_search_with_score(query, k=2)
-    if not results:
-        return {"best_distance": float("inf"), "matched": 0, "n_specific": 0}
-    specific = tokenize(query) - STOP_WORDS
-    doc_words = tokenize(" ".join(d.page_content for d, _ in results if getattr(d, "page_content", None)))
-    return {
-        "best_distance": min(float(score) for _, score in results),
-        "matched": len(specific & doc_words),
-        "n_specific": len(specific),
-    }
+    """Tín hiệu của cổng liên quan, lấy từ chính core.rag_pipeline (không viết lại logic).
+
+    Trả về (signals, analysis). `analysis` (alias, câu mở rộng, mốc thời gian) giống hệt
+    những gì answer_question dùng ở production, nên truy xuất/sinh câu trả lời ở dưới
+    cũng dùng câu đã mở rộng."""
+    from core.history_nlu import analyze_query
+    from core.rag_pipeline import gate_signals
+    analysis = analyze_query(query)
+    return gate_signals(vector_store, query, analysis), analysis
+
+
+def serializable(signals):
+    """Bỏ đối tượng `analysis` (không ghi được ra JSON) khỏi tín hiệu của cổng."""
+    return {k: v for k, v in signals.items() if k != "analysis"}
 
 
 def gate(p, max_distance, min_match):
-    """min_match = 0 nghĩa là chỉ xét khoảng cách (bỏ cổng từ khóa)."""
+    """Cổng TĨNH (khoảng cách + từ khóa) dùng cho bảng quét ngưỡng; không gồm bước hỏi LLM.
+
+    Giống production: đủ từ khóa trùng HOẶC có alias khớp trong tài liệu.
+    min_match = 0 nghĩa là chỉ xét khoảng cách (bỏ cổng từ khóa)."""
     if min_match == 0:
         return p["best_distance"] <= max_distance
-    return p["n_specific"] > 0 and p["best_distance"] <= max_distance and p["matched"] >= min_match
+    keywords_ok = p["matched"] >= min_match or p.get("alias_hits", 0) >= 1
+    return p["n_specific"] > 0 and p["best_distance"] <= max_distance and keywords_ok
 
 
 # =========================================================
@@ -290,13 +296,19 @@ Chỉ trả về JSON đúng dạng:
 {"claims":[{"claim":"...","supported":true}],"correctness":2,"abstained":false,"reason":"một câu"}"""
 
 
+TRANSIENT_TAGS = (
+    "429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500",
+    "getaddrinfo", "11001", "ConnectError", "ConnectionError",
+    "Connection reset", "timed out", "Timeout")
+
+
 def call_with_retry(fn, attempts=5, base_delay=15):
     for attempt in range(1, attempts + 1):
         try:
             return fn()
         except Exception as exc:  # noqa: BLE001
             text = str(exc)
-            transient = any(tag in text for tag in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500"))
+            transient = is_transient_text(text)
             if not transient or attempt == attempts:
                 raise
             wait = base_delay * attempt
@@ -328,15 +340,25 @@ def judge_answer(client, model, question, reference, context, answer):
 # 6. ĐÁNH GIÁ TỪNG CÂU HỎI
 # =========================================================
 
+ABSTAIN_PATTERNS = ("không đủ thông tin", "không có thông tin", "không đề cập",
+                    "không tìm thấy", "chưa tìm thấy", "không nêu", "không cung cấp")
+
+
+def looks_like_abstain(answer):
+    text = norm_text(answer)
+    return any(p in text for p in ABSTAIN_PATTERNS)
+
+
 def doc_label(doc):
-    from core.rag_pipeline import _format_source
-    return _format_source(getattr(doc, "metadata", {}) or {}) or "?"
+    from core.rag_pipeline import _format_sources
+    labels = _format_sources([getattr(doc, "metadata", {}) or {}])
+    return labels[0] if labels else "?"
 
 
-def evaluate_retrieval(retriever, row):
+def evaluate_retrieval(retriever, row, search_query=None):
     from core.rag_pipeline import _dedupe_documents
     start = time.perf_counter()
-    docs = call_with_retry(lambda: retriever.invoke(row["question"]))
+    docs = call_with_retry(lambda: retriever.invoke(search_query or row["question"]))
     elapsed = (time.perf_counter() - start) * 1000
     ranked = _dedupe_documents(docs)[:TOP_K]
 
@@ -362,10 +384,50 @@ def evaluate_retrieval(retriever, row):
     }
 
 
-def evaluate_generation(retriever, row, context, judge_ctx):
+def cited_pages(sources, source_name):
+    """Số trang được trích dẫn cho `source_name`.
+
+    Hiểu định dạng nguồn của core.rag_pipeline._format_sources:
+    "a.pdf (trang 1, 3, 7–9); b.pdf (trang 2)"."""
+    pages = set()
+    for part in str(sources or "").split(";"):
+        m = re.match(r"\s*(.+?)\s*\(trang ([^)]*)\)\s*$", part)
+        if not m or m.group(1) != source_name:
+            continue
+        for token in m.group(2).split(","):
+            token = token.strip()
+            span = re.fullmatch(r"(\d+)\s*[–-]\s*(\d+)", token)
+            if span:
+                lo, hi = int(span.group(1)), int(span.group(2))
+                pages.update(range(lo, hi + 1))
+            elif token.isdigit():
+                pages.add(int(token))
+    return pages
+
+
+def is_transient_text(text):
+    return any(tag in str(text) for tag in TRANSIENT_TAGS)
+
+
+def generate_with_retry(retriever, row, search_query, note, attempts=5, base_delay=20):
+    """generate_rag_answer nuốt exception và trả về {"error": ...}, nên call_with_retry không
+    thấy lỗi 429. Ở đây thử lại khi lỗi trả về là lỗi tạm thời."""
     from core.rag_pipeline import generate_rag_answer
+    out = {}
+    for attempt in range(1, attempts + 1):
+        out = call_with_retry(lambda: generate_rag_answer(
+            retriever, row["question"], search_query=search_query, note=note))
+        if not out.get("error") or not is_transient_text(out["error"]) or attempt == attempts:
+            return out
+        wait = base_delay * attempt
+        print(f"    [retry] sinh câu trả lời bị giới hạn quota, đợi {wait}s ({attempt}/{attempts - 1})")
+        time.sleep(wait)
+    return out
+
+
+def evaluate_generation(retriever, row, context, judge_ctx, search_query=None, note=""):
     start = time.perf_counter()
-    out = call_with_retry(lambda: generate_rag_answer(retriever, row["question"]))
+    out = generate_with_retry(retriever, row, search_query, note)
     elapsed = (time.perf_counter() - start) * 1000
     answer = out.get("answer", "") or ""
     result = {"answer": answer, "sources": out.get("source", ""), "gen_ms": elapsed,
@@ -379,20 +441,18 @@ def evaluate_generation(retriever, row, context, judge_ctx):
         hits = [fact_present(answer_norm, f) for f in facts]
         result["key_fact_recall"] = sum(hits) / len(hits) if hits else None
         result["missing_facts"] = [f for f, ok in zip(facts, hits) if not ok]
-        cited = [s.strip() for s in result["sources"].split(", ") if s.strip()]
-        cited_pages = set()
-        for s in cited:
-            m = re.match(rf"{re.escape(row['source'])} \(trang (\d+)\)", s)
-            if m:
-                cited_pages.add(int(m.group(1)))
-        result["citation_hit"] = float(bool(cited_pages & set(row.get("gold_pages", []))))
+        result["citation_hit"] = float(bool(
+            cited_pages(result["sources"], row["source"]) & set(row.get("gold_pages", []))))
 
     if judge_ctx is not None:
         client, model = judge_ctx
         start = time.perf_counter()
-        result["judge"] = judge_answer(client, model, row["question"],
-                                       row.get("reference", ""), context, answer)
-        result["judge_ms"] = (time.perf_counter() - start) * 1000
+        try:
+            result["judge"] = judge_answer(client, model, row["question"],
+                                           row.get("reference", ""), context, answer)
+            result["judge_ms"] = (time.perf_counter() - start) * 1000
+        except Exception as exc:  # noqa: BLE001
+            result["judge_error"] = f"{type(exc).__name__}: {exc}"
     return result
 
 
@@ -424,6 +484,14 @@ def summarize(records, probes, current_cfg, have_generation, have_judge):
         for tag in r.get("tags") or ["(không tag)"]:
             tag_rows.setdefault(tag, []).append(float(r["gate"]))
     summary["routing_recall_by_tag"] = {t: (mean(v), len(v)) for t, v in sorted(tag_rows.items())}
+    reasons = {}
+    for r in ok:
+        if r.get("gate_reason"):
+            key = f"{r['type']}|{r['gate_reason']}"
+            reasons[key] = reasons.get(key, 0) + 1
+    summary["gate_reasons"] = reasons
+    summary["gate_ms_p50"] = percentile([r.get("gate_ms") for r in ok if r.get("gate_ms") is not None], 0.5)
+    summary["gate_ms_p95"] = percentile([r.get("gate_ms") for r in ok if r.get("gate_ms") is not None], 0.95)
     summary["gate_sweep"] = sweep_gate(
         {r["id"]: probes[r["id"]] for r in pos + neg},
         {r["id"]: r["type"] == "answerable" for r in pos + neg})
@@ -465,17 +533,27 @@ def summarize(records, probes, current_cfg, have_generation, have_judge):
     # ---- Unanswerable ----
     unans = [r for r in ok if r["type"] == "unanswerable"]
     if unans:
-        halluc = safe = 0
+        halluc = safe = unscored = 0
         for r in unans:
-            abstained = r.get("generation", {}).get("judge", {}).get("abstained")
-            if (not r["gate"]) or abstained:
+            gen = r.get("generation", {})
+            if not r["gate"]:
                 safe += 1
+            elif gen.get("gen_error") or "answer" not in gen:
+                unscored += 1  # cổng cho qua nhưng chưa chấm được (lỗi sinh)
             else:
-                halluc += 1
-        summary["unanswerable"] = {"n": len(unans), "safe_rate": safe / len(unans),
-                                   "hallucination_rate": halluc / len(unans),
-                                   "gate_pass_rate": mean(float(r["gate"]) for r in unans),
-                                   "note": "safe = cổng chặn (rơi sang YouTube) hoặc câu trả lời từ chối rõ ràng"}
+                judged = gen.get("judge", {}).get("abstained")
+                abstained = judged if judged is not None else looks_like_abstain(gen["answer"])
+                if abstained:
+                    safe += 1
+                else:
+                    halluc += 1
+        scored = len(unans) - unscored
+        summary["unanswerable"] = {
+            "n": len(unans), "n_scored": scored, "unscored": unscored,
+            "safe_rate": safe / scored if scored else None,
+            "hallucination_rate": halluc / scored if scored else None,
+            "gate_pass_rate": mean(float(r["gate"]) for r in unans),
+            "note": "safe = cổng chặn (rơi sang YouTube) hoặc câu trả lời từ chối rõ ràng"}
 
     # ---- End-to-end ----
     e2e = []
@@ -496,7 +574,7 @@ def build_report(summary, records, args, current_cfg, run_dir):
     lines = [f"# Báo cáo đánh giá RAG – {datetime.now():%Y-%m-%d %H:%M}", ""]
     c = summary["counts"]
     lines += [f"- Dataset: `{args.dataset}` — answerable **{c['answerable']}**, unanswerable **{c['unanswerable']}**, out_of_scope **{c['out_of_scope']}**; lỗi chạy: {summary['errors']}",
-              f"- Cổng hiện tại: `MAX_DISTANCE={md}`, `matched_words>={mm}`",
+              f"- Cổng hiện tại: `MAX_DISTANCE={md}`, `matched_words>={mm}`, kiểm tra chủ đề LLM = `{summary.get('topic_mode')}` (vùng chắc chắn ≤ `{summary.get('confident_distance')}`)",
               f"- Mô hình sinh: `gemini-2.5-flash` · Judge: `{args.judge_model}`" + (" (tắt)" if args.no_judge or args.skip_generation else ""),
               "- ⚠️ Với dataset nhỏ, mọi con số chỉ mang tính chỉ báo. Hãy mở rộng lên ≥ 50 câu hỏi trước khi đưa vào thesis.", ""]
 
@@ -512,8 +590,13 @@ def build_report(summary, records, args, current_cfg, run_dir):
     for tag, (rec, n) in summary["routing_recall_by_tag"].items():
         lines.append(f"| {tag} | {fmt(rec)} | {n} |")
 
+    lines += ["", "Lý do quyết định của cổng (loại câu hỏi | lý do → số câu):", ""]
+    for key, count in sorted(summary.get("gate_reasons", {}).items()):
+        lines.append(f"- `{key}` → {count}")
+    lines.append(f"\nĐộ trễ bước quyết định cổng (gồm lượt hỏi LLM nếu có): p50 {fmt(summary.get('gate_ms_p50'), 0)} ms · p95 {fmt(summary.get('gate_ms_p95'), 0)} ms")
+
     sweep = sorted(summary["gate_sweep"], key=lambda x: (-(x["f1"] or 0), -(x["recall"] or 0), x["max_distance"]))
-    lines += ["", "Top cấu hình cổng theo F1 (quét trên chính dữ liệu này nên có thể overfit):", "",
+    lines += ["", "Quét ngưỡng của cổng TĨNH (khoảng cách + từ khóa, chưa tính bước hỏi LLM; quét trên chính dữ liệu này nên có thể overfit):", "",
               "| MAX_DISTANCE | MIN_MATCH | Precision | Recall | F1 |", "|---|---|---|---|---|"]
     for s in sweep[:6]:
         lines.append(f"| {s['max_distance']} | {s['min_match']} | {fmt(s['precision'])} | {fmt(s['recall'])} | {fmt(s['f1'])} |")
@@ -545,7 +628,7 @@ def build_report(summary, records, args, current_cfg, run_dir):
         if "unanswerable" in summary:
             u = summary["unanswerable"]
             lines += ["", "## 4. Câu hỏi không có trong tài liệu (unanswerable)", "",
-                      f"n = {u['n']} · cổng cho qua **{fmt(u['gate_pass_rate'])}** · an toàn **{fmt(u['safe_rate'])}** · bịa/hallucination **{fmt(u['hallucination_rate'])}**",
+                      f"n = {u['n']} (chấm được {u['n_scored']}, chưa chấm {u['unscored']}) · cổng cho qua **{fmt(u['gate_pass_rate'])}** · an toàn **{fmt(u['safe_rate'])}** · bịa/hallucination **{fmt(u['hallucination_rate'])}**",
                       f"_({u['note']})_"]
 
         lines += ["", "## 5. End-to-end", "",
@@ -561,21 +644,27 @@ def build_report(summary, records, args, current_cfg, run_dir):
             continue
         if rec["type"] == "answerable":
             if not rec["gate"]:
-                problems.append(f"- `{rec['id']}` bị cổng chặn (distance={rec['probe']['best_distance']:.3f}, matched={rec['probe']['matched']}): {rec['question']}")
+                problems.append(f"- `{rec['id']}` bị cổng chặn (distance={rec['probe']['best_distance']:.3f}, matched={rec['probe']['matched']}, lý do={rec.get('gate_reason')}): {rec['question']}")
             ret = rec.get("retrieval")
             if ret and not ret["page"]["hit@3"]:
                 problems.append(f"- `{rec['id']}` retrieval trượt (gold trang {rec['gold_pages']}; lấy về {[x['source'] for x in ret['retrieved']]})")
             gen = rec.get("generation", {})
+            if gen.get("gen_error"):
+                problems.append(f"- `{rec['id']}` lỗi khi sinh câu trả lời: {str(gen['gen_error'])[:150]}")
+            if gen.get("judge_error"):
+                problems.append(f"- `{rec['id']}` judge lỗi (kết quả sinh vẫn được giữ): {gen['judge_error'][:150]}")
             if gen.get("missing_facts"):
                 problems.append(f"- `{rec['id']}` thiếu key-fact {gen['missing_facts']}")
             j = gen.get("judge", {})
             if j and j.get("faithfulness") is not None and j["faithfulness"] < 0.8:
                 problems.append(f"- `{rec['id']}` faithfulness {j['faithfulness']:.2f}, claim không có căn cứ: {j['unsupported']}")
         elif rec["type"] == "out_of_scope" and rec["gate"]:
-            problems.append(f"- `{rec['id']}` LỌT cổng (distance={rec['probe']['best_distance']:.3f}, matched={rec['probe']['matched']}): {rec['question']}")
+            problems.append(f"- `{rec['id']}` LỌT cổng (distance={rec['probe']['best_distance']:.3f}, matched={rec['probe']['matched']}, lý do={rec.get('gate_reason')}): {rec['question']}")
         elif rec["type"] == "unanswerable":
             gen = rec.get("generation", {})
-            if rec["gate"] and not gen.get("judge", {}).get("abstained"):
+            judged = gen.get("judge", {}).get("abstained")
+            abstained = judged if judged is not None else looks_like_abstain(gen.get("answer", ""))
+            if rec["gate"] and gen.get("answer") and not gen.get("gen_error") and not abstained:
                 problems.append(f"- `{rec['id']}` nghi bịa: cổng cho qua nhưng không từ chối. Trả lời: {gen.get('answer', '')[:160]!r}")
     lines += problems or ["_Không có._"]
     lines += ["", f"Dữ liệu chi tiết từng câu: `{run_dir.name}/per_question.jsonl`"]
@@ -595,9 +684,10 @@ def main():
     parser.add_argument("--skip-generation", action="store_true", help="chỉ routing + retrieval")
     parser.add_argument("--no-judge", action="store_true", help="không dùng LLM-as-judge")
     parser.add_argument("--judge-model", default="gemini-2.5-flash",
-                        help="nên khác mô hình sinh (vd gemini-2.5-pro) để tránh thiên vị tự chấm")
+                        help="mô hình chấm. Nên khác mô hình sinh để tránh tự chấm thiên vị, nhưng phải còn khả dụng "
+                             "với tài khoản của bạn (gemini-2.5-pro đã báo 404 với tài khoản mới)")
     parser.add_argument("--limit", type=int, default=0)
-    parser.add_argument("--sleep", type=float, default=1.0, help="giây nghỉ giữa các câu (tránh 429)")
+    parser.add_argument("--sleep", type=float, default=3.0, help="giây nghỉ giữa các câu (tránh 429; cổng chủ đề + sinh + judge là 3 lượt gọi/câu)")
     parser.add_argument("--rebuild", action="store_true", help="xóa và index lại từ đầu")
     parser.add_argument("--chroma-dir", default="chroma_eval_db")
     parser.add_argument("--parent-dir", default="parent_docs_eval_store")
@@ -640,7 +730,10 @@ def main():
         raise SystemExit("Thiếu GEMINI_API_KEY trong .env")
 
     from core import rag_pipeline
-    current_cfg = (rag_pipeline.MAX_DISTANCE, 2)  # 2 = ngưỡng matched_words trong check_relevance
+    from core.history_nlu import alias_note
+    current_cfg = (rag_pipeline.MAX_DISTANCE, rag_pipeline.MIN_MATCHED_WORDS)
+    print(f"[gate] MAX_DISTANCE={current_cfg[0]} MIN_MATCHED_WORDS={current_cfg[1]} "
+          f"TOPIC_CHECK_MODE={rag_pipeline.TOPIC_CHECK_MODE} CONFIDENT_DISTANCE={rag_pipeline.CONFIDENT_DISTANCE}")
 
     have_generation = not args.skip_generation
     have_judge = have_generation and not args.no_judge
@@ -657,22 +750,33 @@ def main():
         print(f"[{index}/{len(rows)}] {row['id']} · {row['question'][:60]}")
         try:
             start = time.perf_counter()
-            p = call_with_retry(lambda: probe(vector_store, row["question"]))
+            p, analysis = call_with_retry(lambda: probe(vector_store, row["question"]))
             rec["probe_ms"] = (time.perf_counter() - start) * 1000
-            rec["probe"] = p
+            rec["probe"] = serializable(p)
+            rec["aliases"] = [g.canonical for g in analysis.groups]
             probes[row["id"]] = p
-            rec["gate"] = gate(p, *current_cfg)
+            search_query = analysis.expanded
+            note = alias_note(analysis.groups)
+            start = time.perf_counter()
+            rec["gate"], rec["gate_reason"] = call_with_retry(
+                lambda: rag_pipeline.decide_relevance(p, row["question"], raise_on_error=True))
+            rec["gate_ms"] = (time.perf_counter() - start) * 1000
 
             context = ""
             if row["type"] == "answerable":
-                rec["retrieval"] = evaluate_retrieval(retriever, row)
+                rec["retrieval"] = evaluate_retrieval(retriever, row, search_query)
                 context = rec["retrieval"].pop("context")
             if have_generation and row["type"] in ("answerable", "unanswerable"):
                 if row["type"] == "unanswerable":
                     from core.rag_pipeline import _dedupe_documents
-                    docs = _dedupe_documents(call_with_retry(lambda: retriever.invoke(row["question"])))[:TOP_K]
+                    docs = _dedupe_documents(call_with_retry(lambda: retriever.invoke(search_query)))[:TOP_K]
                     context = "\n\n".join(f"[Tài liệu {i}]\n{d.page_content}" for i, d in enumerate(docs, 1))
-                rec["generation"] = evaluate_generation(retriever, row, context, judge_ctx)
+                rec["generation"] = evaluate_generation(retriever, row, context, judge_ctx, search_query, note)
+                err = rec["generation"].get("judge_error", "")
+                if judge_ctx is not None and ("404" in err or "NOT_FOUND" in err):
+                    print(f"    ! Judge '{args.judge_model}' không dùng được ({err[:120]}). "
+                          "Tắt judge cho các câu còn lại; hãy chạy lại với --judge-model khác.")
+                    judge_ctx = None
         except Exception as exc:  # noqa: BLE001
             rec["error"] = f"{type(exc).__name__}: {exc}"
             print(f"    ✗ {rec['error'][:200]}")
@@ -680,6 +784,8 @@ def main():
         time.sleep(args.sleep)
 
     summary = summarize(records, probes, current_cfg, have_generation, have_judge)
+    summary["topic_mode"] = rag_pipeline.TOPIC_CHECK_MODE
+    summary["confident_distance"] = rag_pipeline.CONFIDENT_DISTANCE
 
     run_dir = ROOT / args.out / datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)

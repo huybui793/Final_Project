@@ -65,6 +65,21 @@ def clean_questions(items) -> list[dict]:
     return out
 
 
+def parse_future_deadline(raw: Optional[str]) -> Optional[str]:
+    """Hạn nộp (ISO 8601) -> chuỗi UTC; None nếu không đặt. Báo 400 nếu sai hoặc đã qua."""
+    if not raw:
+        return None
+    try:
+        d = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Hạn nộp không hợp lệ.")
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    if d <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="Hạn nộp phải ở thời điểm trong tương lai.")
+    return d.astimezone(timezone.utc).isoformat()
+
+
 class ExamBody(BaseModel):
     title: str
     questions: list[dict]
@@ -130,28 +145,7 @@ def build_router(current_user) -> APIRouter:
             raise HTTPException(status_code=400, detail="Hãy đặt tên cho bài kiểm tra.")
         if not questions:
             raise HTTPException(status_code=400, detail="Bài kiểm tra cần ít nhất 1 câu hỏi hợp lệ.")
-        deadline = None
-        if body.deadline:
-            try:
-                d = datetime.fromisoformat(body.deadline.replace("Z", "+00:00"))
-            except ValueError:
-                raise HTTPException(status_code=400, detail="Hạn nộp không hợp lệ.")
-            if d.tzinfo is None:
-                d = d.replace(tzinfo=timezone.utc)
-            if d <= datetime.now(timezone.utc):
-                raise HTTPException(status_code=400, detail="Hạn nộp phải ở thời điểm trong tương lai.")
-            deadline = d.astimezone(timezone.utc).isoformat()
-        deadline = None
-        if body.deadline:
-            try:
-                d = datetime.fromisoformat(body.deadline.replace("Z", "+00:00"))
-            except ValueError:
-                raise HTTPException(status_code=400, detail="Hạn nộp không hợp lệ.")
-            if d.tzinfo is None:
-                d = d.replace(tzinfo=timezone.utc)
-            if d <= datetime.now(timezone.utc):
-                raise HTTPException(status_code=400, detail="Hạn nộp phải ở thời điểm trong tương lai.")
-            deadline = d.astimezone(timezone.utc).isoformat()
+        deadline = parse_future_deadline(body.deadline)
         duration = body.duration_minutes
         if duration is not None and not 1 <= duration <= 300:
             raise HTTPException(status_code=400, detail="Thời gian làm bài phải từ 1 đến 300 phút.")
@@ -177,10 +171,6 @@ def build_router(current_user) -> APIRouter:
             {"type": "exam_published", "title": title, "deadline": deadline, "duration": duration},
             roles={"student"},
         )
-        hub.publish(
-            {"type": "exam_published", "title": title, "deadline": deadline, "duration": duration},
-            roles={"student"},
-        )
         return {"ok": True}
 
     @router.get("")
@@ -194,8 +184,8 @@ def build_router(current_user) -> APIRouter:
                 "title": r.get("title", ""),
                 "question_count": len(r.get("questions") or []),
                 "created_at": r.get("created_at"),
-                "deadline": deadline,
-                "duration_minutes": duration,
+                "deadline": r.get("deadline"),
+                "duration_minutes": r.get("duration_minutes"),
             }
             for r in rows
         ]
