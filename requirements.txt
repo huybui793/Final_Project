@@ -1,8 +1,7 @@
-streamlit
+
 pymongo
 python-dotenv
 argon2-cffi
-pandas
 pypdf
 langchain
 langchain-community
@@ -13,6 +12,5 @@ langchain-google-genai
 langchain-chroma
 chromadb
 google-genai
-python-pptx
 google-api-python-client
 anthropic
