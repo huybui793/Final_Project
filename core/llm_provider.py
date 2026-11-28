@@ -72,10 +72,11 @@ def generate_text(prompt, temperature=0.2, model=None, fast=False):
     model = model or model_name(fast)
 
     if provider() == "anthropic":
+        # SDK Anthropic mới không nhận tham số `temperature` trong messages.create,
+        # nên bỏ qua tại đây (model dùng nhiệt độ mặc định). Tham số vẫn có tác dụng với Gemini.
         message = _anthropic_client().messages.create(
             model=model,
             max_tokens=MAX_OUTPUT_TOKENS,
-            temperature=temperature,
             messages=[{"role": "user", "content": str(prompt)}],
         )
         return "".join(
@@ -100,7 +101,6 @@ def generate_json(prompt, model=None, fast=False):
     if provider() == "anthropic":
         text = generate_text(
             str(prompt) + "\n\nChỉ trả về JSON hợp lệ, không kèm giải thích hay code fence.",
-            temperature=0.0,
             model=model,
         )
         return parse_json_response(text)

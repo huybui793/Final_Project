@@ -47,6 +47,13 @@ class GradingTests(unittest.TestCase):
         self.assertNotIn("Ngày 2-9-1945", str(quiz))
         self.assertEqual(quiz["questions"][0]["options"][0], "Hồ Chí Minh")  # bỏ tiền tố "A."
 
+    def test_mode_defaults_to_practice_and_test_mode_is_passed_through(self):
+        self.assertEqual(exam_grading.exam_to_quiz(_exam())["mode"], "practice")
+        self.assertEqual(exam_grading.exam_to_quiz(_exam())["category"], "Luyện tập")
+        quiz = exam_grading.exam_to_quiz({**_exam(), "mode": "test"})
+        self.assertEqual((quiz["mode"], quiz["category"]), ("test", "Bài kiểm tra"))
+        self.assertEqual(exam_grading.exam_to_quiz({**_exam(), "mode": "bậy"})["mode"], "practice")
+
     def test_grade_and_review(self):
         pairs = exam_grading.parse_exam(_exam())
         score, review = exam_grading.grade(pairs, [0, 2])
@@ -231,6 +238,65 @@ class GateTests(unittest.TestCase):
         with mock.patch.object(rp, "is_history_question", boom):
             with self.assertRaises(RuntimeError):
                 self.relevant(0.50, "Quang Trung đại phá quân Thanh", "Nguyễn Huệ là ai?")
+
+
+class OutOfDocumentsTests(unittest.TestCase):
+    def test_off_topic_gets_refusal_not_youtube(self):
+        with mock.patch.object(rp, "is_history_question", lambda q, raise_on_error=False: False), \
+             mock.patch.object(rp, "youtube_fallback", side_effect=AssertionError("không được gọi YouTube")):
+            r = rp.out_of_documents_response("Thành phố Hồ Chí Minh có quán cà phê nào đẹp?")
+        self.assertEqual(r["type"], "rag_answer")
+        self.assertIn("ngoài phạm vi lịch sử", r["answer"])
+
+    def test_history_question_not_in_docs_still_gets_youtube(self):
+        with mock.patch.object(rp, "is_history_question", lambda q, raise_on_error=False: True), \
+             mock.patch.object(rp, "youtube_fallback", return_value={"type": "youtube_fallback"}):
+            r = rp.out_of_documents_response("Chiến tranh Peloponnese diễn ra thế nào?")
+        self.assertEqual(r["type"], "youtube_fallback")
+
+    def test_llm_failure_returns_rag_error(self):
+        def boom(q, raise_on_error=False):
+            raise RuntimeError("429")
+
+        with mock.patch.object(rp, "is_history_question", boom):
+            r = rp.out_of_documents_response("abc")
+        self.assertEqual(r["type"], "rag_error")
+
+
+class DocumentTopicTests(unittest.TestCase):
+    def _docs(self, n, text="Nội dung trang"):
+        return [types.SimpleNamespace(page_content=f"{text} {i}", metadata={}) for i in range(n)]
+
+    def test_sample_is_spread_and_bounded(self):
+        out = rp.sample_document_text(self._docs(100))
+        parts = out.split("\n---\n")
+        self.assertEqual(len(parts), rp.DOC_SAMPLE_PAGES)
+        self.assertIn("trang 0", parts[0])
+        self.assertIn("trang 99", parts[-1])
+
+    def test_blank_pages_ignored_and_empty_document_is_not_history(self):
+        blank = [types.SimpleNamespace(page_content="  ", metadata={})]
+        self.assertEqual(rp.sample_document_text(blank), "")
+        self.assertFalse(rp.is_history_document(blank))
+
+    def test_verdict_and_errors(self):
+        docs = self._docs(3)
+        with mock.patch.object(rp.llm_provider, "generate_json", lambda *a, **k: {"is_history": True}):
+            self.assertTrue(rp.is_history_document(docs))
+        with mock.patch.object(rp.llm_provider, "generate_json", lambda *a, **k: {"is_history": False}):
+            self.assertFalse(rp.is_history_document(docs))
+        with mock.patch.object(rp.llm_provider, "generate_json", lambda *a, **k: {"x": 1}):
+            self.assertFalse(rp.is_history_document(docs))
+            with self.assertRaises(ValueError):
+                rp.is_history_document(docs, raise_on_error=True)
+
+        def boom(*a, **k):
+            raise RuntimeError("429")
+
+        with mock.patch.object(rp.llm_provider, "generate_json", boom):
+            self.assertFalse(rp.is_history_document(docs))
+            with self.assertRaises(RuntimeError):
+                rp.is_history_document(docs, raise_on_error=True)
 
 
 class TopicClassifierTests(unittest.TestCase):

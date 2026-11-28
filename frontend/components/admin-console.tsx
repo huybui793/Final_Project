@@ -7,7 +7,7 @@ import {adminCreateUser,adminGetExamReport,adminRemoveExam,adminRemoveUser,admin
 import type {AdminAccount,AdminExam,AdminOverview,ExamReport} from '@/lib/types'
 import {AdminStudents} from '@/components/admin-students'
 import {AdminAnalytics} from '@/components/admin-analytics'
-import {AdminInsights} from '@/components/admin-insights'
+import {AdminDashboard} from '@/components/admin-dashboard'
 
 const ROLE:Record<string,string>={student:'Học sinh',teacher:'Giáo viên',admin:'Quản trị'}
 const TZ='Asia/Ho_Chi_Minh'
@@ -48,7 +48,7 @@ export function AdminConsole({meId,overview,users,exams,error}:Props){
     </div>
     {error&&<div className="notice" style={{marginBottom:16}}>Một số dữ liệu chưa tải được: {error}</div>}
     {msg&&<p role="status" className="ad-msg" style={{color:msg.ok?'var(--ink)':'var(--rose)'}}>{msg.text}</p>}
-    {tab==='overview'&&<><AdminInsights/>{overview?<Overview o={overview}/>:<div className="empty">Chưa có dữ liệu tổng quan.</div>}</>}
+    {tab==='overview'&&<AdminDashboard overview={overview}/>}
     {tab==='users'&&(users?<Users users={users} meId={meId} pending={pending} run={run} setMsg={setMsg}/>:<div className="empty">Chưa tải được danh sách tài khoản.</div>)}
     {tab==='analytics'&&<AdminAnalytics/>}
     {tab==='students'&&<AdminStudents/>}
@@ -58,79 +58,6 @@ export function AdminConsole({meId,overview,users,exams,error}:Props){
 
 function Stat({label,value,sub}:{label:string;value:number|string;sub:string}){
   return <div className="result-stat"><small>{label}</small><b>{value}</b><p>{sub}</p></div>
-}
-
-function Overview({o}:{o:AdminOverview}){
-  const maxDist=Math.max(1,...o.distribution.map(d=>d.count))
-  const maxDay=Math.max(1,...o.daily.map(d=>d.count))
-  const first=o.daily[0]?.date,last=o.daily[o.daily.length-1]?.date
-  return <>
-    <div className="ad-stats">
-      <Stat label="Học sinh" value={o.users.student} sub={`${o.participating} đã làm bài · ${o.not_started} chưa làm bài nào`}/>
-      <Stat label="Giáo viên" value={o.users.teacher} sub={`${o.users.admin} quản trị viên`}/>
-      <Stat label="Bài kiểm tra" value={o.exams.total} sub={`${o.exams.open} đang mở · ${o.exams.closed} đã hết hạn`}/>
-      <Stat label="Điểm trung bình" value={o.avg_percent===null?'—':o.avg_percent+'%'} sub={`${o.submissions} lượt nộp bài`}/>
-    </div>
-
-    <div className="ad-grid2">
-      <div className="tile">
-        <h3>Phân bố điểm</h3>
-        {o.distribution.map(d=><div className="ad-hbar" key={d.label}>
-          <span>{d.label}</span>
-          <div className="ad-track"><i style={{width:`${d.count/maxDist*100}%`}}/></div>
-          <b>{d.count}</b>
-        </div>)}
-      </div>
-      <div className="tile">
-        <h3>Lượt nộp bài 14 ngày qua</h3>
-        <div className="ad-daily">
-          {o.daily.map(d=><div key={d.date} title={`${dm(d.date)}: ${d.count} lượt`} style={{height:`${Math.max(2,d.count/maxDay*100)}%`}}/>)}
-        </div>
-        <div className="ad-axis"><span>{first&&dm(first)}</span><span>{last&&dm(last)}</span></div>
-      </div>
-    </div>
-
-    <div className="ad-grid2">
-      <div className="tile">
-        <h3>Theo từng bài kiểm tra</h3>
-        {o.exams_brief.length===0?<p>Chưa có bài kiểm tra nào.</p>:<div className="table-wrap"><table className="ad-table">
-          <thead><tr><th>Bài</th><th>Đã nộp</th><th>Điểm TB</th><th>Hoàn thành</th></tr></thead>
-          <tbody>{o.exams_brief.map(e=><tr key={e.id}>
-            <td>{e.title}</td>
-            <td>{e.submitted}</td>
-            <td className={'ad-pct '+pctClass(e.avg_percent)}>{e.avg_percent===null?'—':e.avg_percent+'%'}</td>
-            <td>{e.completion}%</td>
-          </tr>)}</tbody>
-        </table></div>}
-      </div>
-      <div className="tile">
-        <h3>Nộp bài gần đây</h3>
-        {o.recent.length===0?<p>Chưa có lượt nộp bài nào.</p>:<div className="table-wrap"><table className="ad-table">
-          <thead><tr><th>Học sinh</th><th>Bài</th><th>Điểm</th><th>Lúc</th></tr></thead>
-          <tbody>{o.recent.map((r,i)=><tr key={i}>
-            <td>{r.student}</td><td>{r.exam}</td>
-            <td className={'ad-pct '+pctClass(r.percent)}>{r.percent}%</td>
-            <td>{fmtDT(r.date)}</td>
-          </tr>)}</tbody>
-        </table></div>}
-      </div>
-    </div>
-
-    <div className="ad-grid2">
-      <div className="tile">
-        <h3>Học sinh điểm cao nhất</h3>
-        {o.top.length===0?<p>Chưa có dữ liệu.</p>:o.top.map((s,i)=><div className="ad-row" key={i}>
-          <span>{i+1}. {s.name}</span><b className="ad-pct high">{s.avg_percent}% <small>· {s.exams_done} bài</small></b>
-        </div>)}
-      </div>
-      <div className="tile">
-        <h3>Học sinh cần hỗ trợ</h3>
-        {o.struggling.length===0?<p>Chưa có học sinh nào dưới 50% điểm trung bình.</p>:o.struggling.map((s,i)=><div className="ad-row" key={i}>
-          <span>{s.name}</span><b className="ad-pct low">{s.avg_percent}% <small>· {s.exams_done} bài</small></b>
-        </div>)}
-      </div>
-    </div>
-  </>
 }
 
 function Users({users,meId,pending,run,setMsg}:{users:AdminAccount[];meId:string;pending:boolean;run:RunFn;setMsg:(m:Msg)=>void}){

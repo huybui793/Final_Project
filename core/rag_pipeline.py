@@ -100,6 +100,54 @@ def is_history_question(query, raise_on_error=False):
     return verdict
 
 
+_DOC_PROMPT = """Bạn là bộ lọc tài liệu cho trợ lý học tập môn LỊCH SỬ.
+
+Dưới đây là một số đoạn trích từ một tài liệu người dùng tải lên. Quyết định tài liệu có phải là tài liệu về LỊCH SỬ hay không (giáo trình, bài giảng, sách, tư liệu, đề cương, ghi chép về lịch sử Việt Nam hoặc thế giới; tiểu sử, văn kiện, tuyên ngôn, hiệp định lịch sử cũng tính).
+
+KHÔNG phải: giáo trình toán/lý/hóa, lập trình, công thức nấu ăn, truyện tranh, hợp đồng, hóa đơn, CV, báo cáo kinh doanh, tài liệu về chủ đề khác.
+
+CÁC ĐOẠN TRÍCH:
+@@TEXT@@
+
+Chỉ trả về JSON đúng dạng: {"is_history": true, "reason": "một câu ngắn"}"""
+
+DOC_SAMPLE_PAGES = 6
+DOC_SAMPLE_CHARS = 700
+
+
+def sample_document_text(documents, pages=DOC_SAMPLE_PAGES, chars=DOC_SAMPLE_CHARS):
+    """Lấy vài đoạn rải đều từ đầu tới cuối tài liệu (bỏ trang trống) để phân loại chủ đề."""
+    texts = [(d.page_content or "").strip() for d in documents]
+    texts = [t for t in texts if t]
+    if not texts:
+        return ""
+    if len(texts) > pages:
+        step = (len(texts) - 1) / (pages - 1)
+        texts = [texts[round(i * step)] for i in range(pages)]
+    return "\n---\n".join(" ".join(t.split())[:chars] for t in texts)
+
+
+def is_history_document(documents, raise_on_error=False):
+    """Hỏi LLM xem tài liệu tải lên có thuộc chủ đề lịch sử không.
+
+    Lỗi LLM -> False (chặn) nếu raise_on_error=False; ngược lại ném lỗi để phía gọi
+    phân biệt "sai chủ đề" với "hệ thống đang lỗi"."""
+    text = sample_document_text(documents)
+    if not text:
+        return False
+    try:
+        data = llm_provider.generate_json(_DOC_PROMPT.replace("@@TEXT@@", text), fast=True)
+        verdict = data.get("is_history") if isinstance(data, dict) else None
+        if not isinstance(verdict, bool):
+            raise ValueError(f"Phản hồi phân loại tài liệu không hợp lệ: {data!r}")
+    except Exception as exc:
+        print(f"[UPLOAD] Lỗi kiểm tra chủ đề tài liệu: {exc}")
+        if raise_on_error:
+            raise
+        return False
+    return verdict
+
+
 def gate_signals(vector_store, query, analysis=None, owner_id=None):
     """Các tín hiệu dùng để quyết định cổng liên quan (ném lỗi nếu tìm kiếm lỗi).
 
@@ -409,6 +457,33 @@ CÂU TRẢ LỜI:
 # HÀM CHÍNH ĐƯỢC GỌI TỪ STREAMLIT VÀ TEST
 # ============================================================
 
+OFF_TOPIC_MESSAGE = (
+    "Câu hỏi này nằm ngoài phạm vi lịch sử của trợ lý Sử Việt. "
+    "Bạn hãy hỏi về sự kiện, nhân vật, triều đại hoặc giai đoạn lịch sử nhé."
+)
+
+
+def out_of_documents_response(query):
+    """Câu hỏi không có trong tài liệu: chỉ gợi ý YouTube nếu đây vẫn là câu hỏi lịch sử.
+
+    Câu hỏi ngoài chủ đề (quán cà phê, thời tiết...) thì từ chối lịch sự, không gợi ý video.
+    Lỗi LLM -> rag_error (không đoán)."""
+    try:
+        on_topic = is_history_question(query, raise_on_error=True)
+    except Exception as exc:
+        return {
+            "type": "rag_error",
+            "message": (
+                "Chưa kiểm tra được chủ đề câu hỏi lúc này (có thể do hết hạn mức "
+                "API hoặc lỗi kết nối). Vui lòng thử lại sau ít phút."
+            ),
+            "error": str(exc),
+        }
+    if on_topic:
+        return youtube_fallback(query)
+    return {"type": "rag_answer", "answer": OFF_TOPIC_MESSAGE, "source": ""}
+
+
 def answer_question(retriever, vector_store, query, owner_id=None):
     """
     Luồng xử lý:
@@ -458,7 +533,7 @@ def answer_question(retriever, vector_store, query, owner_id=None):
             owner_id=owner_id,
         )
     else:
-        result = youtube_fallback(query)
+        result = out_of_documents_response(query)
 
     # Giao diện có thể dùng để gợi ý "Xem trên dòng thời gian" (năm / khoảng năm).
     if isinstance(result, dict) and analysis.time_hint:

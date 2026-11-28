@@ -1,10 +1,10 @@
 export interface Period { id:string; title:string; date:string; image:string }
-export interface Entry extends Period { period:string; category:string; description:string; year:number; source:string }
+export interface Entry extends Period { period:string; category:string; description:string; year:number; source:string; related?:string[] }
 export interface SearchHit { title:string; category:string; href:string }
 export interface Question { title:string; options:string[]; answer:number; explanation:string }
 // Bài kiểm tra giáo viên giao (id 'exam:…') không kèm đáp án: server chấm và trả `review` sau khi nộp.
 export interface PlayQuestion { title:string; options:string[]; answer?:number; explanation?:string }
-export interface Quiz { id:string; title:string; category:string; level:string; questions:PlayQuestion[]; deadline?:string|null; duration?:number|null }
+export interface Quiz { id:string; title:string; category:string; level:string; questions:PlayQuestion[]; deadline?:string|null; duration?:number|null; mode?:'test'|'practice' }
 export interface ReviewItem { picked:number; correct:boolean; correct_answer:number; explanation:string }
 export interface Result { title:string; score:number; total:number; date:string; review?:ReviewItem[] }
 export interface Person {name:string; description:string}
@@ -24,9 +24,10 @@ export type TeacherExam = {
   created_at?: string
   deadline?: string | null
   duration_minutes?: number | null
+  mode?: 'test' | 'practice'
 }
 
-export interface Assignment { id:string; quiz_id:string; title:string; question_count:number; created_at:string|null; deadline:string|null; duration:number|null; done:boolean }
+export interface Assignment { id:string; quiz_id:string; title:string; question_count:number; created_at:string|null; deadline:string|null; duration:number|null; mode?:'test'|'practice'; done:boolean }
 export interface AdminAccount { id:string; name:string; email:string; role:'student'|'teacher'|'admin'; is_active:boolean; created_at:string|null; exams_done:number }
 export interface AdminExam { id:string; title:string; created_by:string; created_at:string|null; question_count:number; deadline:string|null; duration:number|null; submitted:number; avg_percent:number|null; completion:number }
 export interface AdminOverview {

@@ -1,0 +1,18 @@
+.mode-pick{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 6px;padding:0;border:0}
+.mode-pick legend{padding:0;margin-bottom:8px;font-size:13px;color:var(--soft)}
+.mode-card{position:relative;display:flex;flex-direction:column;gap:6px;padding:16px 16px 16px 44px;border:1px solid var(--line);border-radius:10px;cursor:pointer;background:var(--panel)}
+.mode-card input{position:absolute;left:16px;top:18px;accent-color:var(--rose)}
+.mode-card svg{color:var(--rose)}
+.mode-card b{font-size:15px;color:var(--ink)}
+.mode-card span{font-size:12.5px;line-height:1.6;color:var(--soft)}
+.mode-card.on{border-color:var(--rose);background:color-mix(in srgb,var(--rose) 7%,var(--panel))}
+@media(max-width:680px){.mode-pick{grid-template-columns:1fr}}
+/* Làm bài kiểm tra bị khóa */
+.quiz-top.sticky{position:sticky;top:0;z-index:15;margin:0 -12px 14px;padding:10px 12px;background:var(--bg);border-bottom:1px solid var(--line)}
+.quiz-top .mode-tag{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:30px;font:600 12px/1 var(--sans);background:color-mix(in srgb,var(--rose) 14%,transparent);color:var(--rose)}
+.quiz-top .leaves{font-size:12px;color:var(--soft)}
+.locked-quiz{user-select:none;-webkit-user-select:none}
+.lock-dim{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:20px;background:#000d}
+.lock-box{max-width:460px;padding:28px;border:1px solid var(--rose);border-radius:12px;background:var(--panel);text-align:center}
+.lock-box h3{margin:0 0 10px}.lock-box p{margin:0 0 16px;font-size:14px;line-height:1.7}
+.tile .kind{display:flex;margin-bottom:6px;align-items:center;gap:5px;font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--rose)}

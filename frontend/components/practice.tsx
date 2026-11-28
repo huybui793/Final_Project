@@ -3,12 +3,14 @@ import {useEffect,useRef,useState} from 'react'
 import Link from 'next/link'
 import {useRouter} from 'next/navigation'
 import {mutate as globalMutate} from 'swr'
-import {ArrowRight,BookOpenCheck,Check,Clock3} from 'lucide-react'
+import {ArrowRight,BookOpenCheck,Check,Clock3,ShieldCheck} from 'lucide-react'
+import './exam-modes.css'
 import {submitQuiz} from '@/lib/api'
 import type {Quiz,Result} from '@/lib/types'
 import {Button} from '@/components/ui/button'
 import {DeadlineBadge} from '@/components/deadline-badge'
 
+const MAX_LEAVES=3 // số lần được rời khỏi bài kiểm tra trước khi bị tự nộp
 const pad=(n:number)=>String(n).padStart(2,'0')
 const fmt=(s:number)=>{
   const h=Math.floor(s/3600),m=Math.floor(s%3600/60)
@@ -47,6 +49,12 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
   const [endAt,setEndAt]=useState<number|null>(null)
   const [left,setLeft]=useState<number|null>(null)
   const [timedOut,setTimedOut]=useState(false)
+  const [leaves,setLeaves]=useState(0)
+  const [away,setAway]=useState(false)
+  const [forced,setForced]=useState(false)
+  const leavesRef=useRef(0)
+  const lastLeave=useRef(0)
+  const wantFs=useRef(false)
   const live=useRef({ans:[] as number[],pick:-1})
   const fired=useRef(false)
 
@@ -54,8 +62,14 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
 
   function start(q:Quiz|null){
     if(q&&expired(q))return
-    if(q?.duration&&!window.confirm(`Bài này giới hạn ${q.duration} phút. Đồng hồ chạy ngay khi bạn bắt đầu và bài sẽ tự nộp khi hết giờ. Bắt đầu?`))return
+    const isTest=q?.mode==='test'
+    if(isTest&&!window.confirm(`BÀI KIỂM TRA: ${q!.duration} phút, đồng hồ chạy ngay khi bạn bắt đầu.\n\n• Bài sẽ chuyển sang toàn màn hình.\n• Không được chuyển tab hoặc thoát toàn màn hình: cảnh báo ${MAX_LEAVES} lần thì bài tự động nộp.\n• Hết giờ bài cũng tự nộp.\n\nBắt đầu làm bài?`))return
+    if(!isTest&&q?.duration&&!window.confirm(`Bài này giới hạn ${q.duration} phút. Đồng hồ chạy ngay khi bạn bắt đầu và bài sẽ tự nộp khi hết giờ. Bắt đầu?`))return
     fired.current=false
+    leavesRef.current=0;lastLeave.current=0;setLeaves(0);setAway(false);setForced(false)
+    wantFs.current=isTest
+    if(isTest)void document.documentElement.requestFullscreen?.().catch(()=>{})
+    else if(document.fullscreenElement)void document.exitFullscreen?.().catch(()=>{})
     setQuiz(q);setAns([]);setPick(-1);setChecked(false);setResult(null);setError('')
     setTimedOut(false);setLeft(null);setEndAt(q?limitOf(q):null)
   }
@@ -64,7 +78,7 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
     if(!quiz)return
     setBusy(true)
     try{
-      setResult(await submitQuiz(quiz.id,a))
+      setResult(await submitQuiz(quiz.id,a,leavesRef.current))
       router.refresh()
       void globalMutate('assignments')
     }catch{
@@ -103,10 +117,57 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[quiz,endAt,result])
 
+  // Bài kiểm tra bị khóa: trình duyệt không cho cấm hẳn việc chuyển tab, nên app phát hiện, cảnh báo và tự nộp khi vượt quá số lần cho phép.
+  useEffect(()=>{
+    if(!quiz||quiz.mode!=='test'||result)return
+    const leave=()=>{
+      const t=Date.now()
+      if(t-lastLeave.current<1200||fired.current)return
+      lastLeave.current=t
+      leavesRef.current+=1
+      setLeaves(leavesRef.current);setAway(true)
+      if(leavesRef.current>=MAX_LEAVES){
+        fired.current=true;setForced(true)
+        const cur=live.current,a=[...cur.ans]
+        while(a.length<quiz.questions.length)a.push(a.length===cur.ans.length?cur.pick:-1)
+        void submit(a)
+      }
+    }
+    const onVis=()=>{if(document.hidden)leave()}
+    const onBlur=()=>leave()
+    const onFs=()=>{if(wantFs.current&&!document.fullscreenElement)leave()}
+    const stop=(e:Event)=>e.preventDefault()
+    const beforeUnload=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue=''}
+    document.addEventListener('visibilitychange',onVis)
+    window.addEventListener('blur',onBlur)
+    document.addEventListener('fullscreenchange',onFs)
+    for(const ev of ['contextmenu','copy','cut','paste'])document.addEventListener(ev,stop)
+    window.addEventListener('beforeunload',beforeUnload)
+    return()=>{
+      document.removeEventListener('visibilitychange',onVis)
+      window.removeEventListener('blur',onBlur)
+      document.removeEventListener('fullscreenchange',onFs)
+      for(const ev of ['contextmenu','copy','cut','paste'])document.removeEventListener(ev,stop)
+      window.removeEventListener('beforeunload',beforeUnload)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[quiz,result])
+
+  // Rời màn hình làm bài (nộp xong hoặc chọn bài khác) thì thoát toàn màn hình.
+  useEffect(()=>{
+    if((!quiz||result)&&document.fullscreenElement){wantFs.current=false;void document.exitFullscreen?.().catch(()=>{})}
+  },[quiz,result])
+
+  function backToTest(){
+    setAway(false)
+    if(wantFs.current&&!document.fullscreenElement)void document.documentElement.requestFullscreen?.().catch(()=>{})
+  }
+
   if(result)return <section className="paper tile">
-    <small>Hoàn thành bài luyện tập</small>
+    <small>{quiz?.mode==='test'?'Hoàn thành bài kiểm tra':'Hoàn thành bài luyện tập'}</small>
     <h2>{result.score} / {result.total} câu đúng</h2>
     {timedOut&&<p>Hết thời gian làm bài, bài đã được nộp tự động. Các câu chưa trả lời được tính là sai.</p>}
+    {forced&&<p>Bài được nộp tự động vì bạn đã rời khỏi bài kiểm tra quá {MAX_LEAVES} lần. Các câu chưa trả lời được tính là sai.</p>}
     <p>{result.title} · Kết quả đã được lưu vào nhật ký học tập.</p>
     {result.review&&quiz&&<ol className="review">
       {quiz.questions.map((q,i)=>{const r=result.review![i];if(!r)return null
@@ -124,17 +185,21 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
 
   if(quiz){
     const curr=quiz.questions[ans.length]
-    const locked=timedOut
+    const locked=timedOut||forced
+    const isTest=quiz.mode==='test'
     // Bài giáo viên giao: không có đáp án ở client, chỉ xem kết quả sau khi nộp.
     const graded=quiz.id.startsWith('exam:')
     const correctIdx=curr.answer??-1
-    return <section className="paper tile">
-      <div className="quiz-top">
+    return <section className={'paper tile'+(isTest?' locked-quiz':'')}>
+      <div className={'quiz-top'+(isTest?' sticky':'')}>
+        {isTest&&<span className="mode-tag"><ShieldCheck size={13}/>Bài kiểm tra</span>}
         <DeadlineBadge deadline={quiz.deadline}/>
         {left!==null&&<div className={'quiz-timer'+(left<=60?' urgent':left<=300?' soon':'')} role="timer" aria-label="Thời gian còn lại">
           <Clock3 size={15}/>{fmt(left)}
         </div>}
+        {isTest&&<span className="leaves">Đã rời bài {leaves}/{MAX_LEAVES} lần</span>}
       </div>
+      {isTest&&away&&!locked&&<div className="lock-dim" role="alertdialog" aria-modal="true"><div className="lock-box"><h3>Bạn vừa rời khỏi bài kiểm tra</h3><p>Đây là lần {leaves}/{MAX_LEAVES}. Rời bài thêm {MAX_LEAVES-leaves} lần nữa, bài sẽ tự động nộp. Đồng hồ vẫn đang chạy.</p><button className="btn primary" onClick={backToTest}>Quay lại làm bài</button></div></div>}
       <small>{quiz.title} · Câu {ans.length+1}/{quiz.questions.length}</small>
       <div className="meter"><span style={{width:`${(ans.length+1)/quiz.questions.length*100}%`}}/></div>
       <h2>{curr.title}</h2>
@@ -151,7 +216,7 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
         <Button size="lg" disabled={pick<0||busy||locked} onClick={()=>checked||graded?next():setChecked(true)}>
           {busy?'Đang lưu…':!checked&&!graded?'Kiểm tra đáp án':ans.length+1===quiz.questions.length?'Hoàn thành':'Câu tiếp theo'}
         </Button>
-        <button className="btn" onClick={()=>start(null)}>Chọn bài khác</button>
+        {!isTest&&<button className="btn" onClick={()=>start(null)}>Chọn bài khác</button>}
       </div>
     </section>
   }
@@ -164,11 +229,12 @@ export function Practice({quizzes}:{quizzes:Quiz[]}){
       {quizzes.filter(q=>cat==='Tất cả'||q.category===cat).map(q=><article className={'tile'+(expired(q)?' is-expired':'')} key={q.id}>
         <BookOpenCheck className="mb-4"/>
         <DeadlineBadge deadline={q.deadline}/>
+        {q.mode==='test'&&<span className="kind"><ShieldCheck size={12}/>Khóa tab · có đồng hồ</span>}
         <small>{q.level} · {q.category}</small>
         <h3>{q.title}</h3>
         <p>{q.questions.length} câu hỏi &nbsp; · &nbsp; <Clock3 size={13} className="inline"/> {q.duration?`${q.duration} phút (có đồng hồ)`:`${Math.ceil(q.questions.length*.8)} phút`}</p>
         <button className="btn primary" disabled={expired(q)} onClick={()=>start(q)}>
-          {expired(q)?'Đã hết hạn':<>Bắt đầu luyện tập <ArrowRight size={15}/></>}
+          {expired(q)?'Đã hết hạn':<>{q.mode==='test'?'Vào làm bài kiểm tra':'Bắt đầu luyện tập'} <ArrowRight size={15}/></>}
         </button>
       </article>)}
     </div>

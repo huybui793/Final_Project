@@ -54,7 +54,7 @@ from core.exam_grading import (  # noqa: E402
     grade,
     parse_exam,
 )
-from core.rag_pipeline import answer_question  # noqa: E402
+from core.rag_pipeline import answer_question, is_history_document  # noqa: E402
 from database.database import (  # noqa: E402
     db,
     get_all_exams,
@@ -307,6 +307,27 @@ def _already_available(file_hash: str, owner_id: Optional[str]) -> bool:
     return owner_id is not None and is_file_indexed(file_hash, CHROMA_DIR, owner_id=owner_id)
 
 
+def _check_document_topic(documents) -> None:
+    """Từ chối tài liệu không thuộc chủ đề lịch sử TRƯỚC khi tốn lượt nhúng (embedding).
+
+    Tắt bằng DOC_TOPIC_CHECK=off. LLM lỗi -> báo lỗi tạm thời, không kết luận sai chủ đề."""
+    if os.getenv("DOC_TOPIC_CHECK", "on").strip().lower() == "off":
+        return
+    try:
+        ok = is_history_document(documents, raise_on_error=True)
+    except Exception:
+        log.exception("Không kiểm tra được chủ đề tài liệu")
+        raise ValueError(
+            "Chưa kiểm tra được chủ đề tài liệu lúc này (có thể do hết hạn mức API hoặc lỗi kết nối). "
+            "Vui lòng thử lại sau ít phút."
+        )
+    if not ok:
+        raise ValueError(
+            "Tài liệu này không thuộc chủ đề lịch sử nên không được nạp. "
+            "Hãy tải giáo trình, bài giảng hoặc tư liệu lịch sử."
+        )
+
+
 def _index_document(job_id: str, temp_path: str, file_hash: str, name: str, owner_id: Optional[str] = None) -> None:
     """Chạy trong worker nền. owner_id=None: tài liệu chung (giáo viên); ngược lại: tài liệu riêng."""
     try:
@@ -321,6 +342,7 @@ def _index_document(job_id: str, temp_path: str, file_hash: str, name: str, owne
             raise ValueError("PDF không có văn bản đọc được (có thể là bản scan).")
         if len(documents) > MAX_PDF_PAGES:
             raise ValueError(f"Tài liệu quá dài (tối đa {MAX_PDF_PAGES} trang mỗi lần).")
+        _check_document_topic(documents)
         _update_job(
             job_id,
             pages=len(documents),
@@ -509,12 +531,15 @@ def list_assignments(user: dict = Depends(current_user)):
             "created_at": _exam_created(e),
             "deadline": e.get("deadline"),
             "duration": e.get("duration_minutes"),
+            "mode": "test" if e.get("mode") == "test" else "practice",
             "done": eid in done_ids,
         })
     return out
 
 class SubmitBody(BaseModel):
     answers: list[int] = Field(max_length=200)
+    # Số lần học sinh rời khỏi bài trong chế độ kiểm tra (do trình duyệt báo; chỉ để giáo viên tham khảo).
+    leaves: int = Field(default=0, ge=0, le=1000)
 
 
 @app.post("/api/quizzes/{exam_id}/submit")
@@ -554,7 +579,7 @@ def submit_quiz(exam_id: str, body: SubmitBody, user: dict = Depends(current_use
         save_quiz_result(user_id, raw.get("topic", "Lịch sử"), raw["question"], item["correct"])
         saved_answers[str(i)] = raw["options"][picked] if picked >= 0 else ""
 
-    submit_exam(exam_id, user_id, saved_answers, score, len(pairs))
+    submit_exam(exam_id, user_id, saved_answers, score, len(pairs), body.leaves if exam.get("mode") == "test" else 0)
     hub.publish({"type": "submitted", "exam_id": str(exam_id)}, user_ids={str(user_id)})
     # Đáp án đúng và lời giải chỉ được trả về sau khi đã nộp bài.
     return {**result, "review": review}
