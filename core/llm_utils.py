@@ -2,7 +2,6 @@
 import json
 import re
 
-from google.genai import types
 
 MODEL_NAME = "gemini-2.5-flash"
 
@@ -41,6 +40,8 @@ def parse_json_response(text):
 
 def generate_json(client, prompt, model=MODEL_NAME):
     """Gọi Gemini ở chế độ JSON và trả về dữ liệu đã parse."""
+    from google.genai import types
+
     response = client.models.generate_content(
         model=model,
         contents=prompt,

@@ -10,6 +10,8 @@ from langchain_chroma import Chroma
 from langchain_classic.retrievers import ParentDocumentRetriever
 from langchain_classic.storage import LocalFileStore, create_kv_docstore
 
+from core.doc_scope import PRIVATE_SCOPE, tag_documents  # noqa: F401
+
 load_dotenv()
 
 
@@ -56,21 +58,67 @@ def _load_manifest(persist_directory):
         return {}
 
 
-def is_file_indexed(file_hash, persist_directory="chroma_db"):
-    return file_hash in _load_manifest(persist_directory)
+def _manifest_key(file_hash, owner_id=None):
+    """Tài liệu chung: khóa là mã băm (giữ tương thích bản cũ); tài liệu riêng: "<chủ>:<mã băm>"."""
+    return file_hash if owner_id is None else f"{owner_id}:{file_hash}"
 
 
-def mark_file_indexed(file_hash, name, persist_directory="chroma_db"):
+def is_file_indexed(file_hash, persist_directory="chroma_db", owner_id=None):
+    return _manifest_key(file_hash, owner_id) in _load_manifest(persist_directory)
+
+
+def _save_manifest(data, persist_directory):
     os.makedirs(persist_directory, exist_ok=True)
-    data = _load_manifest(persist_directory)
-    data[file_hash] = {
-        "name": name,
-        "indexed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-    }
     tmp_path = _manifest_path(persist_directory) + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     os.replace(tmp_path, _manifest_path(persist_directory))
+
+
+def mark_file_indexed(file_hash, name, persist_directory="chroma_db", owner_id=None):
+    data = _load_manifest(persist_directory)
+    entry = {"name": name, "indexed_at": time.strftime("%Y-%m-%d %H:%M:%S"), "file_hash": file_hash}
+    if owner_id is not None:
+        entry["owner_id"] = str(owner_id)
+    data[_manifest_key(file_hash, owner_id)] = entry
+    _save_manifest(data, persist_directory)
+
+
+def list_private_documents(owner_id, persist_directory="chroma_db"):
+    """Tài liệu riêng của một người dùng, mới nhất trước."""
+    rows = [
+        {"id": e.get("file_hash"), "name": e.get("name"), "indexed_at": e.get("indexed_at")}
+        for e in _load_manifest(persist_directory).values()
+        if e.get("owner_id") == str(owner_id) and e.get("file_hash")
+    ]
+    return sorted(rows, key=lambda r: str(r["indexed_at"]), reverse=True)
+
+
+def delete_private_documents(vector_store, retriever, owner_id, persist_directory="chroma_db", file_hash=None):
+    """Xóa tài liệu riêng của `owner_id` (một file nếu có file_hash, hoặc tất cả).
+
+    Xóa các đoạn con trong Chroma, các đoạn cha trong docstore và mục trong manifest.
+    Không bao giờ động tới tài liệu chung hay của người khác. Trả về số file đã xóa.
+    """
+    owner_id = str(owner_id)
+    manifest = _load_manifest(persist_directory)
+    keys = [
+        k for k, e in manifest.items()
+        if e.get("owner_id") == owner_id and (file_hash is None or e.get("file_hash") == file_hash)
+    ]
+    for key in keys:
+        fh = manifest[key]["file_hash"]
+        where = {"$and": [{"owner_id": owner_id}, {"file_hash": fh}]}
+        found = vector_store.get(where=where)
+        if found["ids"]:
+            vector_store.delete(ids=found["ids"])
+            parent_ids = sorted({m["doc_id"] for m in found["metadatas"] if m and m.get("doc_id")})
+            if parent_ids:
+                retriever.docstore.mdelete(parent_ids)
+        del manifest[key]
+    if keys:
+        _save_manifest(manifest, persist_directory)
+    return len(keys)
 
 
 def create_vector_store(persist_directory="chroma_db"):

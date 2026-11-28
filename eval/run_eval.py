@@ -299,7 +299,7 @@ Chỉ trả về JSON đúng dạng:
 TRANSIENT_TAGS = (
     "429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500",
     "getaddrinfo", "11001", "ConnectError", "ConnectionError",
-    "Connection reset", "timed out", "Timeout")
+    "Connection reset", "timed out", "Timeout", "rate_limit", "overloaded", "529")
 
 
 def call_with_retry(fn, attempts=5, base_delay=15):
@@ -317,13 +317,13 @@ def call_with_retry(fn, attempts=5, base_delay=15):
 
 
 def judge_answer(client, model, question, reference, context, answer):
-    from core.llm_utils import generate_json
+    from core import llm_provider
     prompt = (JUDGE_PROMPT
               .replace("@@QUESTION@@", question)
               .replace("@@REFERENCE@@", reference or "(không có)")
               .replace("@@CONTEXT@@", context[:12000])
               .replace("@@ANSWER@@", answer))
-    data = call_with_retry(lambda: generate_json(client, prompt, model=model))
+    data = call_with_retry(lambda: llm_provider.generate_json(prompt, model=model))
     claims = data.get("claims") or []
     supported = [bool(c.get("supported")) for c in claims if isinstance(c, dict)]
     return {
@@ -575,7 +575,7 @@ def build_report(summary, records, args, current_cfg, run_dir):
     c = summary["counts"]
     lines += [f"- Dataset: `{args.dataset}` — answerable **{c['answerable']}**, unanswerable **{c['unanswerable']}**, out_of_scope **{c['out_of_scope']}**; lỗi chạy: {summary['errors']}",
               f"- Cổng hiện tại: `MAX_DISTANCE={md}`, `matched_words>={mm}`, kiểm tra chủ đề LLM = `{summary.get('topic_mode')}` (vùng chắc chắn ≤ `{summary.get('confident_distance')}`)",
-              f"- Mô hình sinh: `gemini-2.5-flash` · Judge: `{args.judge_model}`" + (" (tắt)" if args.no_judge or args.skip_generation else ""),
+              f"- Mô hình sinh: `{summary.get('llm_provider')}/{summary.get('llm_model')}` · Judge: `{args.judge_model or summary.get('llm_model')}`" + (" (tắt)" if args.no_judge or args.skip_generation else ""),
               "- ⚠️ Với dataset nhỏ, mọi con số chỉ mang tính chỉ báo. Hãy mở rộng lên ≥ 50 câu hỏi trước khi đưa vào thesis.", ""]
 
     r = summary["routing"]
@@ -683,9 +683,9 @@ def main():
     parser.add_argument("--validate", action="store_true", help="chỉ kiểm tra dataset, không gọi API")
     parser.add_argument("--skip-generation", action="store_true", help="chỉ routing + retrieval")
     parser.add_argument("--no-judge", action="store_true", help="không dùng LLM-as-judge")
-    parser.add_argument("--judge-model", default="gemini-2.5-flash",
-                        help="mô hình chấm. Nên khác mô hình sinh để tránh tự chấm thiên vị, nhưng phải còn khả dụng "
-                             "với tài khoản của bạn (gemini-2.5-pro đã báo 404 với tài khoản mới)")
+    parser.add_argument("--judge-model", default=None,
+                        help="mô hình chấm (mặc định: cùng mô hình với LLM_MODEL). Nên khác mô hình sinh để tránh tự chấm "
+                             "thiên vị, nhưng phải còn khả dụng với tài khoản của bạn và cùng nhà cung cấp LLM_PROVIDER")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--sleep", type=float, default=3.0, help="giây nghỉ giữa các câu (tránh 429; cổng chủ đề + sinh + judge là 3 lượt gọi/câu)")
     parser.add_argument("--rebuild", action="store_true", help="xóa và index lại từ đầu")
@@ -726,8 +726,13 @@ def main():
     from dotenv import load_dotenv
     load_dotenv(ROOT / ".env")
     import os
+    from core import llm_provider
     if not os.getenv("GEMINI_API_KEY"):
-        raise SystemExit("Thiếu GEMINI_API_KEY trong .env")
+        raise SystemExit("Thiếu GEMINI_API_KEY trong .env (embedding luôn dùng Gemini)")
+    if llm_provider.provider() == "anthropic" and not os.getenv("ANTHROPIC_API_KEY"):
+        raise SystemExit("LLM_PROVIDER=anthropic nhưng thiếu ANTHROPIC_API_KEY trong .env")
+    print(f"[llm] provider={llm_provider.provider()} model={llm_provider.model_name()} "
+          f"fast={llm_provider.model_name(fast=True)}")
 
     from core import rag_pipeline
     from core.history_nlu import alias_note
@@ -739,8 +744,7 @@ def main():
     have_judge = have_generation and not args.no_judge
     judge_ctx = None
     if have_judge:
-        from google import genai
-        judge_ctx = (genai.Client(api_key=os.getenv("GEMINI_API_KEY")), args.judge_model)
+        judge_ctx = (None, args.judge_model)  # client do core.llm_provider quản lý
 
     vector_store, retriever = build_index(pdfs, ROOT / args.chroma_dir, ROOT / args.parent_dir, args.rebuild)
 
@@ -785,6 +789,8 @@ def main():
 
     summary = summarize(records, probes, current_cfg, have_generation, have_judge)
     summary["topic_mode"] = rag_pipeline.TOPIC_CHECK_MODE
+    summary["llm_provider"] = llm_provider.provider()
+    summary["llm_model"] = llm_provider.model_name()
     summary["confident_distance"] = rag_pipeline.CONFIDENT_DISTANCE
 
     run_dir = ROOT / args.out / datetime.now().strftime("%Y%m%d_%H%M%S")

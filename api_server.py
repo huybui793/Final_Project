@@ -40,10 +40,13 @@ from core.pdf_process import (  # noqa: E402
     add_documents_to_retriever,
     create_retriever,
     create_vector_store,
+    delete_private_documents,
     file_sha256,
     is_file_indexed,
+    list_private_documents,
     load_and_split_pdf,
     mark_file_indexed,
+    tag_documents,
 )
 from core.exam_grading import (  # noqa: E402
     answers_are_valid,
@@ -173,7 +176,7 @@ app.include_router(build_teacher_exams_router(current_user))
 
 from core.admin_api import build_router as build_admin_router  # noqa: E402
 
-app.include_router(build_admin_router(current_user))
+app.include_router(build_admin_router(current_user, on_user_deleted=lambda uid: purge_user_documents(uid)))
 
 from core.admin_students import build_router as build_admin_students_router  # noqa: E402
 
@@ -215,7 +218,10 @@ class ChatBody(BaseModel):
 @app.post("/api/chat")
 def chat(body: ChatBody, user: dict = Depends(current_user)):
     retriever, vector_store = _rag_resources()
-    result = answer_question(retriever, vector_store, body.message.strip())
+    # Mỗi người chỉ truy xuất tài liệu chung + tài liệu riêng của chính mình.
+    result = answer_question(
+        retriever, vector_store, body.message.strip(), owner_id=str(user["user_id"])
+    )
 
     if not isinstance(result, dict):
         return {"answer": str(result), "sources": [], "videos": []}
@@ -252,6 +258,7 @@ log = logging.getLogger("uvicorn.error")
 MAX_PDF_BYTES = 20 * 1024 * 1024
 MAX_PDF_PAGES = 100
 MAX_ACTIVE_DOCS_PER_USER = 3
+MAX_PRIVATE_DOCS_PER_STUDENT = int(os.getenv("MAX_PRIVATE_DOCS_PER_STUDENT", "10"))
 JOB_TTL_SECONDS = 3600
 BATCH_PAGES = 10  # khớp batch_size của add_documents_to_retriever
 SECONDS_PER_BATCH = 10  # ước lượng thời gian nhúng một lô (chưa gồm thời gian chờ nếu chạm quota)
@@ -293,12 +300,19 @@ def _remove_file(path: Optional[str]) -> None:
             pass
 
 
-def _index_document(job_id: str, temp_path: str, file_hash: str, name: str) -> None:
-    """Chạy trong worker nền."""
+def _already_available(file_hash: str, owner_id: Optional[str]) -> bool:
+    """File đã dùng được với người này chưa: có trong kho chung, hoặc đã nạp riêng cho họ."""
+    if is_file_indexed(file_hash, CHROMA_DIR):
+        return True
+    return owner_id is not None and is_file_indexed(file_hash, CHROMA_DIR, owner_id=owner_id)
+
+
+def _index_document(job_id: str, temp_path: str, file_hash: str, name: str, owner_id: Optional[str] = None) -> None:
+    """Chạy trong worker nền. owner_id=None: tài liệu chung (giáo viên); ngược lại: tài liệu riêng."""
     try:
         _update_job(job_id, status="processing")
         # Có thể một job khác vừa nạp cùng file này trong lúc chờ tới lượt.
-        if is_file_indexed(file_hash, CHROMA_DIR):
+        if _already_available(file_hash, owner_id):
             _update_job(job_id, status="duplicate")
             return
 
@@ -313,9 +327,10 @@ def _index_document(job_id: str, temp_path: str, file_hash: str, name: str) -> N
             eta_seconds=math.ceil(len(documents) / BATCH_PAGES) * SECONDS_PER_BATCH,
         )
 
+        tag_documents(documents, owner_id=owner_id, file_hash=file_hash)
         retriever, _ = _rag_resources()
         add_documents_to_retriever(retriever, documents)
-        mark_file_indexed(file_hash, name, CHROMA_DIR)
+        mark_file_indexed(file_hash, name, CHROMA_DIR, owner_id=owner_id)
         _update_job(job_id, status="done", eta_seconds=0)
     except ValueError as exc:  # lỗi do nội dung tài liệu, an toàn để báo lại
         _update_job(job_id, status="error", error=str(exc))
@@ -328,14 +343,14 @@ def _index_document(job_id: str, temp_path: str, file_hash: str, name: str) -> N
 
 @app.post("/api/documents", status_code=202)
 def upload_document(file: UploadFile = File(...), user: dict = Depends(current_user)):
-    # Kho tri thức dùng chung cho mọi người dùng: chỉ giáo viên/quản trị được thêm tài liệu.
-    if user.get("role") not in ("teacher", "admin"):
-        raise HTTPException(403, "Chỉ giáo viên hoặc quản trị viên được thêm tài liệu vào kho tri thức.")
     name = Path(file.filename or "").name[:150]  # chỉ giữ tên file, bỏ đường dẫn
     if not name.lower().endswith(".pdf"):
         raise HTTPException(415, "Chỉ hỗ trợ tệp PDF.")
 
     user_id = str(user["user_id"])
+    # Giáo viên/quản trị tải vào kho chung (mọi người dùng được). Người dùng khác chỉ
+    # tải vào kho riêng, chỉ họ truy xuất được và có hạn mức số tài liệu.
+    owner_id: Optional[str] = None if user.get("role") in ("teacher", "admin") else user_id
     _prune_jobs()
     with _doc_jobs_lock:
         active = sum(
@@ -344,6 +359,11 @@ def upload_document(file: UploadFile = File(...), user: dict = Depends(current_u
         )
     if active >= MAX_ACTIVE_DOCS_PER_USER:
         raise HTTPException(429, "Bạn đang có nhiều tài liệu được xử lý. Vui lòng chờ xong rồi tải tiếp.")
+    if owner_id is not None and len(list_private_documents(owner_id, CHROMA_DIR)) + active >= MAX_PRIVATE_DOCS_PER_STUDENT:
+        raise HTTPException(
+            429,
+            f"Bạn đã đạt giới hạn {MAX_PRIVATE_DOCS_PER_STUDENT} tài liệu riêng. Hãy xóa bớt tài liệu cũ rồi tải tiếp.",
+        )
 
     fd, temp_path = tempfile.mkstemp(prefix="suviet_upload_", suffix=".pdf")
     try:
@@ -369,7 +389,7 @@ def upload_document(file: UploadFile = File(...), user: dict = Depends(current_u
         "id": uuid.uuid4().hex, "user_id": user_id, "name": name, "status": "queued",
         "pages": None, "eta_seconds": None, "error": None, "updated_at": now,
     }
-    if is_file_indexed(file_hash, CHROMA_DIR):
+    if _already_available(file_hash, owner_id):
         job["status"] = "duplicate"
         _remove_file(temp_path)
         with _doc_jobs_lock:
@@ -378,8 +398,35 @@ def upload_document(file: UploadFile = File(...), user: dict = Depends(current_u
 
     with _doc_jobs_lock:
         _doc_jobs[job["id"]] = job
-    _doc_executor.submit(_index_document, job["id"], temp_path, file_hash, name)
+    _doc_executor.submit(_index_document, job["id"], temp_path, file_hash, name, owner_id)
     return _public_job(job)
+
+
+@app.get("/api/documents")
+def list_my_documents(user: dict = Depends(current_user)):
+    """Tài liệu riêng của người dùng hiện tại (tài liệu chung không liệt kê ở đây)."""
+    return list_private_documents(str(user["user_id"]), CHROMA_DIR)
+
+
+@app.delete("/api/documents/{file_id}")
+def delete_my_document(file_id: str, user: dict = Depends(current_user)):
+    """Xóa một tài liệu riêng của chính người dùng. Không xóa được tài liệu chung hay của người khác."""
+    retriever, vector_store = _rag_resources()
+    removed = delete_private_documents(
+        vector_store, retriever, str(user["user_id"]), CHROMA_DIR, file_hash=file_id
+    )
+    if not removed:
+        raise HTTPException(404, "Không tìm thấy tài liệu của bạn.")
+    return {"ok": True}
+
+
+def purge_user_documents(user_id: str) -> None:
+    """Dọn toàn bộ tài liệu riêng khi tài khoản bị xóa (không làm hỏng thao tác xóa nếu lỗi)."""
+    try:
+        retriever, vector_store = _rag_resources()
+        delete_private_documents(vector_store, retriever, str(user_id), CHROMA_DIR)
+    except Exception:
+        log.exception("Không dọn được tài liệu riêng của %s", user_id)
 
 
 @app.get("/api/documents/{job_id}")

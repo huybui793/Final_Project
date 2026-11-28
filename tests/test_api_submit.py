@@ -44,19 +44,27 @@ def _install_fakes():
         "pymongo": pm, "pymongo.errors": pme, "database": pkg, "database.database": fake_db,
         "auth": types.SimpleNamespace(is_valid_email=lambda e: True, validate_password=lambda p: (True, [])),
         "core.pdf_process": types.SimpleNamespace(
-            add_documents_to_retriever=None, create_retriever=None, create_vector_store=None,
-            file_sha256=lambda p: "h", is_file_indexed=lambda *a: False, load_and_split_pdf=None, mark_file_indexed=None),
-        "core.rag_pipeline": types.SimpleNamespace(answer_question=lambda *a: {}),
+            add_documents_to_retriever=None, create_retriever=lambda *a, **k: "retriever",
+            create_vector_store=lambda *a, **k: "store",
+            file_sha256=lambda p: "h",
+            is_file_indexed=lambda fh, d="x", owner_id=None: (fh, owner_id) in DOCS["indexed"],
+            list_private_documents=lambda owner, d="x": [e for e in DOCS["private"] if e["owner"] == owner],
+            delete_private_documents=lambda store, ret, owner, d="x", file_hash=None: DOCS["deleted"].append((owner, file_hash)) or DOCS["delete_count"],
+            load_and_split_pdf=None, mark_file_indexed=None,
+            tag_documents=lambda docs, **k: docs),
+        "core.rag_pipeline": types.SimpleNamespace(
+            answer_question=lambda retriever, store, q, owner_id=None: DOCS["chat_calls"].append(owner_id) or {"type": "rag_answer", "answer": "ok", "source": ""}),
     }
     for name in ("core.teacher_exams", "core.admin_api", "core.admin_students", "core.realtime", "core.exam_manage"):
         m = types.ModuleType(name)
-        m.build_router = lambda cu: __import__("fastapi").APIRouter()
+        m.build_router = lambda cu, **kw: __import__("fastapi").APIRouter()
         m.hub = types.SimpleNamespace(publish=lambda *a, **k: None)
         stubs[name] = m
     return stubs, results, quiz_rows, subs
 
 
 ROLE = ["student"]
+DOCS = {"indexed": set(), "private": [], "deleted": [], "delete_count": 1, "chat_calls": []}
 
 
 class SubmitTests(unittest.TestCase):
@@ -71,6 +79,8 @@ class SubmitTests(unittest.TestCase):
         cls.env = mock.patch.dict(os.environ, {"SESSION_SECRET": "x" * 40, "MONGO_URI": "mongodb://x"})
         cls.mods = mock.patch.dict(sys.modules, cls.stubs)
         cls.env.start(); cls.mods.start()
+        cls.addClassCleanup(cls.mods.stop)
+        cls.addClassCleanup(cls.env.stop)
         sys.modules.pop("api_server", None)
         import api_server
         from fastapi.testclient import TestClient
@@ -80,12 +90,19 @@ class SubmitTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.mods.stop(); cls.env.stop()
         sys.modules.pop("api_server", None)
 
     def setUp(self):
         self.results.clear(); self.quiz_rows.clear(); self.subs.clear()
         ROLE[0] = "student"
+        DOCS.update(indexed=set(), private=[], deleted=[], delete_count=1, chat_calls=[])
+        self.submitted = []
+        self._ex = mock.patch.object(self.api, "_doc_executor", types.SimpleNamespace(submit=lambda *a: self.submitted.append(a)))
+        self._ex.start()
+        self.api._doc_jobs.clear()
+
+    def tearDown(self):
+        self._ex.stop()
 
     def test_quiz_list_never_contains_answers(self):
         r = self.client.get("/api/quizzes", headers=self.headers)
@@ -124,15 +141,54 @@ class SubmitTests(unittest.TestCase):
         paths = [r.path for r in self.api.app.routes if getattr(r, "path", "") == "/api/assignments"]
         self.assertEqual(len(paths), 1)
 
-    def test_students_cannot_upload_to_shared_knowledge_base(self):
-        r = self.client.post("/api/documents", files={"file": ("a.pdf", b"%PDF-1.4 x", "application/pdf")},
-                             headers=self.headers)
-        self.assertEqual(r.status_code, 403)
+    PDF = {"file": ("a.pdf", b"%PDF-1.4 x", "application/pdf")}
 
-    def test_teachers_pass_the_role_check(self):
+    def test_student_upload_goes_to_a_private_store(self):
+        r = self.client.post("/api/documents", files=self.PDF, headers=self.headers)
+        self.assertEqual(r.status_code, 202, r.text)
+        job_id, _tmp, file_hash, name, owner_id = self.submitted[0][1:6]
+        self.assertEqual(owner_id, "u1")  # chủ sở hữu = chính học viên
+
+    def test_teacher_upload_goes_to_the_shared_store(self):
         ROLE[0] = "teacher"
+        r = self.client.post("/api/documents", files=self.PDF, headers=self.headers)
+        self.assertEqual(r.status_code, 202, r.text)
+        self.assertIsNone(self.submitted[0][5])
+
+    def test_non_pdf_still_rejected(self):
         r = self.client.post("/api/documents", files={"file": ("a.txt", b"x", "text/plain")}, headers=self.headers)
-        self.assertEqual(r.status_code, 415)  # qua kiểm tra quyền, dừng ở kiểm tra định dạng
+        self.assertEqual(r.status_code, 415)
+
+    def test_file_already_in_shared_store_is_a_duplicate_for_students(self):
+        DOCS["indexed"].add(("h", None))
+        r = self.client.post("/api/documents", files=self.PDF, headers=self.headers)
+        self.assertEqual(r.json()["status"], "duplicate")
+        self.assertEqual(self.submitted, [])
+
+    def test_student_quota_is_enforced_but_not_for_teachers(self):
+        DOCS["private"] = [{"owner": "u1", "id": str(i), "name": "x"} for i in range(self.api.MAX_PRIVATE_DOCS_PER_STUDENT)]
+        r = self.client.post("/api/documents", files=self.PDF, headers=self.headers)
+        self.assertEqual(r.status_code, 429)
+        ROLE[0] = "teacher"
+        r = self.client.post("/api/documents", files=self.PDF, headers=self.headers)
+        self.assertEqual(r.status_code, 202)
+
+    def test_list_only_returns_my_documents(self):
+        DOCS["private"] = [{"owner": "u1", "id": "a", "name": "mine"}, {"owner": "u2", "id": "b", "name": "theirs"}]
+        r = self.client.get("/api/documents", headers=self.headers)
+        self.assertEqual([d["name"] for d in r.json()], ["mine"])
+
+    def test_delete_is_scoped_to_the_caller(self):
+        r = self.client.delete("/api/documents/abc", headers=self.headers)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(DOCS["deleted"], [("u1", "abc")])
+        DOCS["delete_count"] = 0
+        self.assertEqual(self.client.delete("/api/documents/zzz", headers=self.headers).status_code, 404)
+
+    def test_chat_is_scoped_to_the_caller(self):
+        r = self.client.post("/api/chat", json={"message": "Nguyễn Huệ là ai?"}, headers=self.headers)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(DOCS["chat_calls"], ["u1"])
 
 
 if __name__ == "__main__":

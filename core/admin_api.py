@@ -109,7 +109,7 @@ def _exam_stats(results: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return stats
 
 
-def build_router(current_user) -> APIRouter:
+def build_router(current_user, on_user_deleted=None) -> APIRouter:
     router = APIRouter(prefix="/api/admin")
 
     def require_admin(user: dict = Depends(current_user)):
@@ -303,6 +303,8 @@ def build_router(current_user) -> APIRouter:
         exam_submissions_col.delete_many({"student_id": uid})
         quiz_results_col.delete_many({"user_id": uid})
         practice_results_col.delete_many({"user_id": uid})
+        if on_user_deleted:
+            on_user_deleted(uid)  # vd. dọn tài liệu riêng trong kho vector
         write_admin_log(admin, "delete_user", uid, {"email": target.get("email"), "role": target.get("role")})
         return {"ok": True}
 

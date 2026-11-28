@@ -3,8 +3,9 @@ import os
 import re
 
 from dotenv import load_dotenv
-from langchain_google_genai import ChatGoogleGenerativeAI
 
+from core import llm_provider
+from core.doc_scope import scoped_retriever, visible_filter
 from core.history_nlu import alias_hits_in_text, alias_note, analyze_query, fold
 from core.ytb_process import search_youtube_videos
 
@@ -14,7 +15,7 @@ load_dotenv()
 # CẤU HÌNH
 # ============================================================
 
-MODEL_NAME = "gemini-2.5-flash"
+# Model và nhà cung cấp LLM cấu hình bằng LLM_PROVIDER / LLM_MODEL (xem core/llm_provider.py).
 
 # Dùng ngưỡng ban đầu dựa trên log Chroma hiện tại.
 # Với distance score, giá trị càng nhỏ thường càng gần.
@@ -66,17 +67,7 @@ CÂU HỎI: @@QUERY@@
 
 Chỉ trả về JSON đúng dạng: {"is_history": true, "reason": "một câu ngắn"}"""
 
-_topic_client = None
 _topic_cache = {}
-
-
-def _get_topic_client():
-    global _topic_client
-    if _topic_client is None:
-        from google import genai
-
-        _topic_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-    return _topic_client
 
 
 def is_history_question(query, raise_on_error=False):
@@ -91,12 +82,8 @@ def is_history_question(query, raise_on_error=False):
         return _topic_cache[key]
 
     try:
-        from core.llm_utils import generate_json
-
-        data = generate_json(
-            _get_topic_client(),
-            _TOPIC_PROMPT.replace("@@QUERY@@", str(query)),
-            model=MODEL_NAME,
+        data = llm_provider.generate_json(
+            _TOPIC_PROMPT.replace("@@QUERY@@", str(query)), fast=True
         )
         verdict = data.get("is_history") if isinstance(data, dict) else None
         if not isinstance(verdict, bool):
@@ -113,12 +100,16 @@ def is_history_question(query, raise_on_error=False):
     return verdict
 
 
-def gate_signals(vector_store, query, analysis=None):
-    """Các tín hiệu dùng để quyết định cổng liên quan (ném lỗi nếu tìm kiếm lỗi)."""
+def gate_signals(vector_store, query, analysis=None, owner_id=None):
+    """Các tín hiệu dùng để quyết định cổng liên quan (ném lỗi nếu tìm kiếm lỗi).
+
+    owner_id: chỉ xét tài liệu chung + tài liệu riêng của người này (None = không lọc)."""
     analysis = analysis or analyze_query(query)
 
     # Tìm bằng câu hỏi đã mở rộng alias; từ khóa vẫn tính trên câu gốc.
-    results = vector_store.similarity_search_with_score(analysis.expanded, k=2)
+    flt = visible_filter(owner_id)
+    search_kwargs = {"filter": flt} if flt else {}
+    results = vector_store.similarity_search_with_score(analysis.expanded, k=2, **search_kwargs)
 
     specific_words = tokenize(query) - STOP_WORDS
 
@@ -191,7 +182,7 @@ def decide_relevance(signals, query, raise_on_error=False):
     return False, "topic_block"
 
 
-def check_relevance(vector_store, query, raise_on_error=False, analysis=None):
+def check_relevance(vector_store, query, raise_on_error=False, analysis=None, owner_id=None):
     """
     Kiểm tra câu hỏi có liên quan đến tài liệu lịch sử trong vector store không.
 
@@ -207,7 +198,7 @@ def check_relevance(vector_store, query, raise_on_error=False, analysis=None):
     analysis = analysis or analyze_query(query)
 
     try:
-        signals = gate_signals(vector_store, query, analysis)
+        signals = gate_signals(vector_store, query, analysis, owner_id=owner_id)
     except Exception as exc:
         print(f"[RELEVANCE] Lỗi tìm kiếm vector: {exc}")
         # Lỗi hạ tầng (hết quota, mất mạng) khác với "câu hỏi ngoài tài liệu".
@@ -327,9 +318,9 @@ def _dedupe_documents(documents):
     return unique
 
 
-def generate_rag_answer(retriever, query, search_query=None, note=""):
-    """Truy xuất tài liệu cha và dùng Gemini tạo câu trả lời."""
-    documents = retriever.invoke(search_query or query)
+def generate_rag_answer(retriever, query, search_query=None, note="", owner_id=None):
+    """Truy xuất tài liệu cha và dùng LLM tạo câu trả lời (owner_id: lọc theo phạm vi tài liệu)."""
+    documents = scoped_retriever(retriever, owner_id).invoke(search_query or query)
 
     if not documents:
         return {
@@ -392,23 +383,7 @@ CÂU TRẢ LỜI:
 """
 
     try:
-        llm = ChatGoogleGenerativeAI(
-            model=MODEL_NAME,
-            temperature=0.2,
-            google_api_key=os.getenv("GEMINI_API_KEY"),
-        )
-
-        response = llm.invoke(prompt)
-        answer = response.content
-
-        # Một số phiên bản có thể trả về nội dung dạng danh sách.
-        if isinstance(answer, list):
-            answer = "\n".join(
-                item.get("text", str(item))
-                if isinstance(item, dict)
-                else str(item)
-                for item in answer
-            )
+        answer = llm_provider.generate_text(prompt, temperature=0.2)
 
         return {
             "type": "rag_answer",
@@ -417,7 +392,7 @@ CÂU TRẢ LỜI:
         }
 
     except Exception as exc:
-        print(f"[RAG] Lỗi khi gọi Gemini: {exc}")
+        print(f"[RAG] Lỗi khi gọi LLM: {exc}")
 
         return {
             "type": "rag_answer",
@@ -434,7 +409,7 @@ CÂU TRẢ LỜI:
 # HÀM CHÍNH ĐƯỢC GỌI TỪ STREAMLIT VÀ TEST
 # ============================================================
 
-def answer_question(retriever, vector_store, query):
+def answer_question(retriever, vector_store, query, owner_id=None):
     """
     Luồng xử lý:
     - Câu hỏi liên quan tài liệu -> RAG + Gemini.
@@ -458,7 +433,7 @@ def answer_question(retriever, vector_store, query):
 
     try:
         is_relevant = check_relevance(
-            vector_store, query, raise_on_error=True, analysis=analysis
+            vector_store, query, raise_on_error=True, analysis=analysis, owner_id=owner_id
         )
     except Exception as exc:
         # Không đẩy sang YouTube: người dùng cần biết hệ thống đang lỗi.
@@ -480,6 +455,7 @@ def answer_question(retriever, vector_store, query):
             query,
             search_query=analysis.expanded,
             note=alias_note(analysis.groups),
+            owner_id=owner_id,
         )
     else:
         result = youtube_fallback(query)

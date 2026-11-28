@@ -238,16 +238,25 @@ class TopicClassifierTests(unittest.TestCase):
         rp._topic_cache.clear()
 
     def _run(self, data, **kw):
-        fake_utils = types.ModuleType("core.llm_utils")
-        fake_utils.generate_json = lambda client, prompt, model=None: data
-        with mock.patch.dict(sys.modules, {"core.llm_utils": fake_utils}), \
-             mock.patch.object(rp, "_get_topic_client", lambda: object()):
-            return rp.is_history_question("câu hỏi thử", **kw)
+        calls = []
+
+        def fake_generate_json(prompt, model=None, fast=False):
+            calls.append({"prompt": prompt, "fast": fast})
+            return data
+
+        with mock.patch.object(rp.llm_provider, "generate_json", fake_generate_json):
+            result = rp.is_history_question("câu hỏi thử", **kw)
+        self.last_calls = calls
+        return result
 
     def test_valid_verdicts(self):
         self.assertTrue(self._run({"is_history": True}))
         rp._topic_cache.clear()
         self.assertFalse(self._run({"is_history": False}))
+
+    def test_uses_the_fast_model(self):
+        self._run({"is_history": True})
+        self.assertTrue(self.last_calls[0]["fast"])
 
     def test_malformed_response_fails_closed(self):
         self.assertFalse(self._run({"is_history": "true"}))
