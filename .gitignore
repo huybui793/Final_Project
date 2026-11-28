@@ -15,3 +15,6 @@ chroma_test_db/
 # Parent document storage
 parent_docs_store/
 parent_docs_test_store/
+chroma_eval_db/
+parent_docs_eval_store/
+eval/results/
