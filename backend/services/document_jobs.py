@@ -132,18 +132,33 @@ class DocumentJobs:
 
             tag_documents(pages, owner_id=owner_id, file_hash=file_hash)
             store.get_knowledge_base().add_documents(pages)
-            documents.mark_indexed(file_hash, name, owner_id, pages=len(pages))
+            documents.mark_indexed(file_hash, name, owner_id, pages=len(pages), uploaded_by=self._uploader(job_id))
             self._update(job_id, status="done", eta_seconds=0)
         except RejectedDocument as exc:
             self._update(job_id, status="error", error=str(exc))
         except Exception:  # noqa: BLE001
             log.exception("Không nạp được tài liệu %s", name)
+            self._cleanup(owner_id, file_hash)
             self._update(job_id, status="error", error="Không xử lý được tài liệu. Vui lòng thử lại sau.")
         finally:
             try:
                 os.remove(temp_path)
             except OSError:
                 pass
+
+    @staticmethod
+    def _cleanup(owner_id: Optional[str], file_hash: str) -> None:
+        """Xóa các lô đã nạp dở của file bị lỗi, để tải lại không bị trùng đoạn."""
+        try:
+            if not documents.is_indexed(file_hash, owner_id):
+                store.get_knowledge_base().delete_file(owner_id, file_hash)
+        except Exception:  # noqa: BLE001
+            log.exception("Không dọn được phần nạp dở của %s", file_hash)
+
+    def _uploader(self, job_id: str) -> Optional[str]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job.user_id if job else None
 
     def _prune(self) -> None:
         """Quên các tác vụ đã xong quá một giờ."""

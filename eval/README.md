@@ -4,7 +4,7 @@
 
 | Tầng | Câu hỏi cần trả lời | Chỉ số |
 |---|---|---|
-| Routing (`check_relevance`) | Câu đúng chủ đề có vào RAG không? Câu ngoài chủ đề có bị chặn không? | Precision, Recall, F1, false-fallback, leak, recall theo tag, quét ngưỡng |
+| Routing (`relevance.decide`) | Câu đúng chủ đề có vào RAG không? Câu ngoài chủ đề có bị chặn không? | Precision, Recall, F1, false-fallback, leak, recall theo tag, quét ngưỡng |
 | Retrieval | Đoạn chứa đáp án có nằm trong 3 đoạn đưa vào prompt không? | Hit@1, Hit@3, MRR, context precision (theo trang và theo đoạn chứa evidence) |
 | Generation | Câu trả lời có đủ ý, có căn cứ, có trích dẫn đúng trang không? | Key-fact recall, citation hit, faithfulness và correctness (LLM-as-judge) |
 | Unanswerable | Khi tài liệu không có, hệ thống có bịa không? | Safe rate, hallucination rate |
@@ -16,11 +16,11 @@
 python eval/run_eval.py --validate          # kiểm tra dataset, không cần API
 python eval/run_eval.py --smoke             # chỉ index test_data.pdf (2 trang), chạy nhanh
 python eval/run_eval.py --skip-generation   # routing + retrieval, không tốn lượt sinh/judge
-python eval/run_eval.py                     # đầy đủ (index cả giáo trình 219 trang)
+python eval/run_eval.py                     # đầy đủ (index cả giáo trình 37 trang)
 python eval/run_eval.py --judge-model <tên mô hình>   # judge khác mô hình sinh (phải còn khả dụng với tài khoản của bạn)
 ```
 
-- Dùng DB riêng `chroma_eval_db/` và `parent_docs_eval_store/`, **không đụng** `chroma_db/` đang chạy thật. Lần đầu index giáo trình mất khá lâu do `add_documents_to_retriever` nghỉ 20 giây mỗi 3 trang; các lần sau tái sử dụng nhờ manifest.
+- Dùng DB riêng `chroma_eval_db/` và `parent_docs_eval_store/`, **không đụng** `chroma_db/` đang chạy thật. Lần đầu index giáo trình mất khoảng 10–30 phút (nạp theo lô 10 trang, tự chờ rồi thử lại khi chạm hạn mức embedding); các lần sau file đã có trong kho đánh giá được bỏ qua.
 - Kết quả lưu ở `eval/results/<thời gian>/`: `report.md`, `summary.json`, `per_question.jsonl`.
 - Không gọi `youtube_fallback` nên không tốn quota YouTube.
 
@@ -48,7 +48,7 @@ Mỗi dòng một JSON:
 
 ## Dùng cho thesis
 
-1. **Mở rộng dataset lên ≥ 50–100 câu**, ưu tiên giáo trình 219 trang (bộ mẫu hiện chỉ có 26 câu, phần lớn lấy từ `test_data.pdf` nên khá dễ). Thêm câu hỏi do giáo viên hoặc bạn học viết, vì câu do chính người làm hệ thống viết thường dễ hơn câu thật.
+1. **Mở rộng dataset lên ≥ 50–100 câu**, ưu tiên giáo trình Lịch sử Đảng (37 trang) (bộ mẫu hiện chỉ có 26 câu, phần lớn lấy từ `test_data.pdf` nên khá dễ). Thêm câu hỏi do giáo viên hoặc bạn học viết, vì câu do chính người làm hệ thống viết thường dễ hơn câu thật.
 2. **So sánh cấu hình (ablation)**: chạy lại sau mỗi thay đổi và đặt các báo cáo cạnh nhau, ví dụ chunk 300/2000 và 500/2500, có/không BM25, có/không rerank, các ngưỡng cổng. Bảng quét ngưỡng trong báo cáo đã cho sẵn phần routing.
 3. **Cảnh báo overfit**: bảng quét ngưỡng tối ưu trên chính dữ liệu đang đánh giá. Hãy chọn ngưỡng trên một tập dev và báo cáo kết quả trên tập test tách riêng.
 4. **Thiên vị của judge**: judge mặc định cùng mô hình với bộ sinh (Gemini 2.5 Flash) nên có thể tự chấm cao. Dùng `--judge-model` khác (kiểm tra mô hình còn khả dụng, `gemini-2.5-pro` đã trả 404 với tài khoản mới) và tự chấm tay khoảng 20 câu để đối chiếu mức đồng thuận.
@@ -70,11 +70,13 @@ Báo cáo có mục "Lý do quyết định của cổng" để thấy từng c�
 
 Harness dùng đúng các hàm của `backend/rag/`, nên kết quả phản ánh hệ thống đang chạy:
 
-- **Cổng liên quan**: `analyze_query` → `gate_signals` → `decide_relevance` (khoảng cách, từ khóa trùng *không tính từ trong tên riêng*, alias, kiểm tra chủ đề bằng LLM).
+- **Cổng liên quan**: `analyze_query` → `gate_signals` → `decide` (khoảng cách, từ khóa trùng *không tính từ trong tên riêng*, alias, kiểm tra chủ đề bằng LLM).
 - **Truy xuất và sinh câu trả lời** dùng câu hỏi đã mở rộng alias và `alias_note`, giống `answer_question`.
 - **Trích dẫn**: đọc định dạng nguồn `file (trang 1, 3–5); file2 (trang 2)` (`cited_pages`).
-- **Lỗi 429 bị `generate_rag_answer` nuốt**: harness thử lại khi lỗi trả về trong `error` là lỗi tạm thời (429/503/mạng). Câu vẫn lỗi sau 5 lần được loại khỏi chỉ số sinh câu trả lời (không tính là sai).
+- **Lỗi 429 bị `generate_answer` nuốt**: harness thử lại khi lỗi trả về trong `error` là lỗi tạm thời (429/503/mạng). Câu vẫn lỗi sau 5 lần được loại khỏi chỉ số sinh câu trả lời (không tính là sai).
 - `--sleep` mặc định 3 giây vì mỗi câu có thể tốn 3 lượt gọi (kiểm tra chủ đề, sinh, judge). Free tier vẫn hay chạm 429: tăng `--sleep 6` hoặc chạy `--skip-generation` / `--no-judge` trước.
 - Đặt `RAG_TOPIC_CHECK=off` để so sánh cổng cũ với cổng mới trên cùng bộ dữ liệu; `always` để xem mức chặn tối đa.
 
-Test của harness: `python -m unittest discover -s tests -t . -v`.
+Test của harness: `python -m pytest tests/test_eval_harness.py -q`.
+
+- Khi LLM báo tài liệu không có câu trả lời (`KHONG_CO_TRONG_TAI_LIEU`), production chuyển sang gợi ý video; harness tính trường hợp này là **từ chối đúng** (an toàn).

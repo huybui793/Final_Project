@@ -186,6 +186,9 @@ def update_user(user_id: str, body: UserPatch, admin: dict = Depends(require_adm
     if "is_active" in changes:
         details["is_active"] = changes["is_active"]
     write_audit_log(admin, "update_user", user_id, details)
+    if "role" in changes or "is_active" in changes:
+        # Trình duyệt của người đó đang mở sẽ kiểm tra lại phiên ngay (bị khóa -> đăng xuất, đổi vai trò -> đổi menu).
+        hub.publish({"type": "session_changed"}, user_ids={user_id})
     return {"ok": True}
 
 
@@ -194,6 +197,7 @@ def delete_user(user_id: str, admin: dict = Depends(require_admin)):
     if user_id == str(admin["user_id"]):
         raise HTTPException(400, "Không thể xóa chính bạn.")
     target = users.get_user(user_id) or {}
+    hub.publish({"type": "session_changed"}, user_ids={user_id})
     if not users.delete_user(user_id):
         raise HTTPException(404, "Không tìm thấy tài khoản.")
     # Dọn mọi dữ liệu của tài khoản để không để lại bản ghi mồ côi.

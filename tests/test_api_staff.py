@@ -137,3 +137,12 @@ def test_admin_creates_teacher_and_deleting_a_user_cleans_their_data(client, adm
     assert client.delete(f"/api/admin/users/{student_id}", headers=admin[1]).json() == {"ok": True}
     for name in (SCORES, ANSWERS, CHATS):
         assert fake_db[name].count_documents({"user_id": student_id}) == 0, name
+
+
+def test_locking_or_changing_role_notifies_that_user(client, admin, make_user, monkeypatch):
+    sent = []
+    monkeypatch.setattr(hub, "publish", lambda event, **kw: sent.append((event["type"], kw)))
+    student_id, _ = make_user()
+    client.patch(f"/api/admin/users/{student_id}", json={"is_active": False}, headers=admin[1])
+    client.patch(f"/api/admin/users/{student_id}", json={"name": "Tên mới"}, headers=admin[1])  # không cần báo
+    assert sent == [("session_changed", {"user_ids": {student_id}})]

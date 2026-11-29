@@ -4,7 +4,7 @@ import {NextResponse} from 'next/server'
 export const runtime = 'nodejs'
 
 const API = process.env.API_URL || 'http://127.0.0.1:8000'
-const MAX_BYTES = 20 * 1024 * 1024 // khớp MAX_PDF_BYTES trong api_server.py
+const MAX_BYTES = 20 * 1024 * 1024 // khớp settings.max_pdf_bytes trong backend/config.py
 
 const fail = (detail: string, status: number) => NextResponse.json({detail}, {status})
 

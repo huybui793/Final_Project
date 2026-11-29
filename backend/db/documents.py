@@ -33,11 +33,12 @@ def is_available_to(file_hash: str, owner_id: Optional[str]) -> bool:
 
 
 def mark_indexed(file_hash: str, name: str, owner_id: Optional[str] = None,
-                 pages: Optional[int] = None, indexed_at: Optional[str] = None) -> None:
+                 pages: Optional[int] = None, indexed_at: Optional[str] = None,
+                 uploaded_by: Optional[str] = None) -> None:
     try:
         _docs().insert_one({
             "file_hash": file_hash, "owner_id": owner_id, "name": name,
-            "pages": pages, "indexed_at": indexed_at or now_iso(),
+            "pages": pages, "indexed_at": indexed_at or now_iso(), "uploaded_by": uploaded_by,
         })
     except DuplicateKeyError:
         pass
@@ -47,6 +48,11 @@ def list_private(owner_id: str) -> list[dict[str, Any]]:
     """Tài liệu riêng của một người, mới nhất trước (định dạng frontend đang dùng)."""
     rows = _docs().find({"owner_id": owner_id}, {"_id": 0}).sort("indexed_at", -1)
     return [{"id": r["file_hash"], "name": r.get("name"), "indexed_at": r.get("indexed_at")} for r in rows]
+
+
+def list_shared() -> list[dict[str, Any]]:
+    """Tài liệu trong KHO CHUNG (giáo viên/admin tải lên), mới nhất trước."""
+    return list(_docs().find({"owner_id": None}, {"_id": 0}).sort("indexed_at", -1))
 
 
 def count_private(owner_id: str) -> int:

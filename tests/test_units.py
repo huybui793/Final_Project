@@ -133,3 +133,62 @@ def test_build_questions_validates_and_keeps_topic_of_unchanged_question():
         exam_rules.build_questions([{"title": "Q", "options": ["a", ""], "answer": 0}])
     with pytest.raises(AppError, match="đáp án đúng"):
         exam_rules.build_questions([{"title": "Q", "options": ["a", "b"], "answer": 5}])
+
+
+# ============================================================ giới hạn tốc độ embedding
+def test_rate_limiter_waits_when_the_minute_is_full():
+    from backend.rag.store import RateLimiter
+
+    now = [0.0]
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+
+    limiter = RateLimiter(100, clock=lambda: now[0], sleep=sleep)
+    limiter.acquire(60)
+    limiter.acquire(40)
+    assert slept == []          # vừa đủ 100 đoạn trong phút đầu
+    limiter.acquire(20)
+    assert slept == [60]        # phải chờ sang phút sau
+
+
+def test_throttled_embeddings_split_batches_and_retry_on_quota():
+    from backend.rag.store import ThrottledEmbeddings
+
+    calls = []
+
+    class Inner:
+        failed = False
+
+        def embed_documents(self, texts):
+            calls.append(len(texts))
+            if len(calls) == 2 and not Inner.failed:
+                Inner.failed = True
+                raise RuntimeError("429 RESOURCE_EXHAUSTED")
+            return [[0.0] for _ in texts]
+
+    waits = []
+    emb = ThrottledEmbeddings(Inner(), per_minute=1000, sleep=waits.append)
+    assert len(emb.embed_documents(["x"] * 45)) == 45
+    assert calls == [20, 20, 20, 5]    # lô 45 đoạn -> 20 + 20 (lỗi, thử lại) + 5
+    assert waits == [60]
+
+
+def test_daily_quota_is_not_retried():
+    import pytest
+
+    from backend.rag.store import DailyQuotaExceeded, ThrottledEmbeddings
+
+    class Inner:
+        calls = 0
+
+        def embed_documents(self, texts):
+            Inner.calls += 1
+            raise RuntimeError("429 RESOURCE_EXHAUSTED EmbedContentRequestsPerDayPerProjectPerModel-FreeTier")
+
+    waits = []
+    with pytest.raises(DailyQuotaExceeded, match="15:00"):
+        ThrottledEmbeddings(Inner(), per_minute=1000, sleep=waits.append).embed_documents(["x"])
+    assert Inner.calls == 1 and waits == []  # không chờ, không gọi lại

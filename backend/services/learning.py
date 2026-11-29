@@ -6,20 +6,21 @@ Dữ liệu đầu vào: mỗi câu học sinh đã làm (chủ đề + đúng/s
     learner_note()  một câu đưa vào prompt của trợ lý AI để giải thích kỹ hơn phần học sinh hay sai
     suggestions()   câu hỏi gợi ý cho ô chat, ưu tiên chủ đề yếu
 """
+from collections import defaultdict
 from typing import Any
 
 from backend.db import results
-from backend.services.topics import GENERAL_TOPIC
+from backend.services.topics import GENERAL_TOPIC, normalize_topic
 
 MIN_ANSWERS = 3       # cần ít nhất ngần này câu của một chủ đề mới đủ để kết luận
 WEAK_BELOW = 60       # tỉ lệ đúng (%) dưới mức này là chủ đề yếu
 MAX_WEAK_TOPICS = 3
 
 DEFAULT_SUGGESTIONS = [
-    "Vì sao chiến thắng Bạch Đằng năm 938 có ý nghĩa đặc biệt?",
-    "Kể cho tôi về triều đại nhà Trần.",
-    "So sánh phong trào Cần Vương và Đông Du.",
+    "Đảng Cộng sản Việt Nam ra đời trong hoàn cảnh nào?",
+    "Ý nghĩa của Cách mạng tháng Tám năm 1945 là gì?",
     "Tóm tắt chiến dịch Điện Biên Phủ.",
+    "Đường lối Đổi mới năm 1986 có nội dung chính gì?",
 ]
 _TEMPLATES = [
     "Tóm tắt những sự kiện quan trọng nhất của giai đoạn {topic}.",
@@ -28,10 +29,20 @@ _TEMPLATES = [
 
 
 def topic_progress(user_id: str) -> list[dict[str, Any]]:
-    rows = []
-    for r in results.topic_stats(user_id):
-        rows.append({**r, "percent": round(r["correct"] / r["total"] * 100) if r["total"] else 0})
-    return rows
+    """Số câu đã làm, số câu đúng và tỉ lệ đúng theo từng giai đoạn, nhiều câu nhất trước.
+
+    Dữ liệu cũ lưu chủ đề "Lịch sử" cho mọi câu: normalize_topic xếp lại giai đoạn theo nội dung câu hỏi.
+    """
+    counts: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "correct": 0})
+    for row in results.answered_questions(user_id):
+        topic = normalize_topic(row.get("topic"), str(row.get("question") or ""))
+        counts[topic]["total"] += 1
+        counts[topic]["correct"] += int(bool(row["is_correct"]))
+    rows = [
+        {"topic": t, **c, "percent": round(c["correct"] / c["total"] * 100) if c["total"] else 0}
+        for t, c in counts.items()
+    ]
+    return sorted(rows, key=lambda r: (-r["total"], r["topic"]))
 
 
 def weak_topics(user_id: str) -> list[dict[str, Any]]:
