@@ -161,3 +161,20 @@ def test_legacy_manifest_is_imported_once(tmp_path):
     assert documents.import_legacy_manifest(path) == 2
     assert documents.import_legacy_manifest(path) == 0
     assert documents.is_indexed("h1") and documents.list_private("u1")[0]["name"] == "rieng.pdf"
+
+
+def test_teacher_manages_the_shared_store(client, make_user, indexing):
+    teacher_id, teacher = make_user("teacher", name="Cô Lan")
+    _, student = make_user()
+    upload(client, teacher)
+    rows = client.get("/api/manage/documents", headers=teacher).json()
+    assert [(r["name"], r["pages"], r["uploaded_by"]) for r in rows] == [("bai.pdf", 2, "Cô Lan")]
+
+    assert client.get("/api/manage/documents", headers=student).status_code == 403
+    assert client.delete("/api/manage/documents/khong-co", headers=teacher).status_code == 404
+    assert client.delete(f"/api/manage/documents/{rows[0]['id']}", headers=teacher).json() == {"ok": True}
+    assert indexing.deleted == [(None, rows[0]["id"])]
+    assert client.get("/api/manage/documents", headers=teacher).json() == []
+    # Học sinh tải PDF riêng: không hiện trong kho chung.
+    upload(client, student, content=PDF + b"rieng")
+    assert client.get("/api/manage/documents", headers=teacher).json() == []

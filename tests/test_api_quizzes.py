@@ -147,3 +147,23 @@ def test_login_is_rate_limited_per_email(client, monkeypatch):
 def test_locked_account_is_rejected_immediately(client, student, fake_db):
     fake_db["users"].update_one({"user_id": student[0]}, {"$set": {"is_active": False}})
     assert client.get("/api/me", headers=student[1]).status_code == 401
+
+
+def test_legacy_topic_labels_are_regrouped_in_progress(client, student, fake_db):
+    """Bài cũ lưu chủ đề "Lịch sử" cho mọi câu: không được hiện "Lịch sử" như một giai đoạn yếu."""
+    fake_db[ANSWERS].insert_many([
+        {"user_id": student[0], "topic": "Lịch sử", "question": "Trần Hưng Đạo đánh quân Nguyên Mông năm nào?",
+         "is_correct": False} for _ in range(3)
+    ])
+    progress = client.get("/api/me/progress", headers=student[1]).json()
+    assert [t["topic"] for t in progress["topics"]] == ["Nhà Trần"]
+    assert all("Lịch sử có" not in q for q in progress["suggestions"])
+
+
+def test_legacy_chats_without_dates_still_list(client, student, fake_db):
+    from bson import ObjectId
+
+    fake_db["chats"].insert_one({"_id": ObjectId(), "chat_id": "old1", "user_id": student[0],
+                                 "title": "Cuộc trò chuyện mới"})
+    rows = client.get("/api/chats", headers=student[1]).json()
+    assert rows[0]["chat_id"] == "old1" and rows[0]["updated_at"].startswith("20")

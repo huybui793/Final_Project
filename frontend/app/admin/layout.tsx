@@ -1,9 +1,9 @@
 import {redirect} from 'next/navigation'
-import {getCurrentUser} from '@/lib/api'
+import {getCurrentUser} from '@/lib/api/auth'
 
-export default async function AdminLayout({children}:{children:React.ReactNode}){
-  const user=await getCurrentUser()
-  if(!user)redirect('/login')
-  if(user.role!=='admin')redirect('/')
+export default async function AdminLayout({children}: {children: React.ReactNode}) {
+  const user = await getCurrentUser()
+  if (!user) redirect('/login')
+  if (user.role !== 'admin') redirect('/')
   return <div className="wrap inner-page">{children}</div>
 }

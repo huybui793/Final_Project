@@ -56,21 +56,10 @@ def save_answers(user_id: str, items: list[dict[str, Any]]) -> None:
     ])
 
 
-def topic_stats(user_id: str) -> list[dict[str, Any]]:
-    """Số câu đã làm và số câu đúng theo từng chủ đề, nhiều câu nhất trước."""
-    pipeline = [
-        {"$match": {"user_id": user_id, "topic": {"$type": "string"}, "is_correct": {"$type": "bool"}}},
-        {"$group": {
-            "_id": "$topic",
-            "total": {"$sum": 1},
-            "correct": {"$sum": {"$cond": ["$is_correct", 1, 0]}},
-        }},
-        {"$sort": {"total": -1}},
-    ]
-    return [
-        {"topic": r["_id"], "total": r["total"], "correct": r["correct"]}
-        for r in collection(ANSWERS).aggregate(pipeline)
-    ]
+def answered_questions(user_id: str) -> list[dict[str, Any]]:
+    """Mọi câu học sinh đã làm: [{topic, question, is_correct}]."""
+    query = {"user_id": user_id, "is_correct": {"$type": "bool"}}
+    return list(collection(ANSWERS).find(query, {"_id": 0, "topic": 1, "question": 1, "is_correct": 1}))
 
 
 # ------------------------------------------------------------ bài nộp

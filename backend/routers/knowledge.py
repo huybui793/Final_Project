@@ -1,5 +1,7 @@
 """Giáo viên quản lý kho tri thức: câu hỏi chưa có tài liệu, duyệt ghi chú video, kênh tin cậy.
 
+    GET    /api/manage/documents                 tài liệu PDF trong kho chung
+    DELETE /api/manage/documents/{file_hash}     gỡ một tài liệu khỏi kho chung
     GET    /api/manage/gaps                      câu hỏi chưa trả lời được, gộp theo giai đoạn
     POST   /api/manage/gaps/resolve              đánh dấu đã bổ sung tài liệu cho một giai đoạn
     GET    /api/manage/videos?status=pending     hàng chờ duyệt (video nhiều người cần nhất trước)
@@ -16,14 +18,38 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from backend.db import gaps, video_notes
+from backend.db import documents, gaps, users, video_notes
 from backend.db.audit import write_audit_log
 from backend.deps import require_staff
+from backend.rag.store import get_knowledge_base
 from backend.services import video_notes as service
 
 router = APIRouter(prefix="/api/manage")
 
 STATUSES = ("processing", "pending", "approved", "rejected", "failed")
+
+
+# ------------------------------------------------------------ tài liệu kho chung
+# (Tải lên dùng chung route POST /api/documents: tài liệu do giáo viên/admin tải tự vào kho chung.)
+@router.get("/documents")
+def list_documents(user: dict = Depends(require_staff)):
+    names = users.names_by_id()
+    return [
+        {"id": d["file_hash"], "name": d.get("name"), "pages": d.get("pages"), "indexed_at": d.get("indexed_at"),
+         "uploaded_by": names.get(str(d.get("uploaded_by") or ""), "")}
+        for d in documents.list_shared()
+    ]
+
+
+@router.delete("/documents/{file_hash}")
+def delete_document(file_hash: str, user: dict = Depends(require_staff)):
+    entry = next((d for d in documents.find(None, file_hash)), None)
+    if not entry:
+        raise HTTPException(404, "Không tìm thấy tài liệu trong kho chung.")
+    get_knowledge_base().delete_file(None, file_hash, source_name=entry.get("name"))
+    documents.remove(None, file_hash)
+    write_audit_log(user, "delete_shared_document", None, {"file_hash": file_hash, "name": entry.get("name")})
+    return {"ok": True}
 
 
 # ------------------------------------------------------------ câu hỏi chưa có tài liệu

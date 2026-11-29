@@ -7,7 +7,7 @@ import uuid
 from typing import Any, Optional
 
 from backend.db.mongo import CHATS, MESSAGES, collection
-from backend.utils.time import now_iso
+from backend.utils.time import created_at, now_iso
 
 TITLE_LENGTH = 60
 
@@ -31,8 +31,14 @@ def get_chat(chat_id: str, user_id: str) -> Optional[dict[str, Any]]:
 
 
 def list_chats(user_id: str, limit: int = 30) -> list[dict[str, Any]]:
-    rows = collection(CHATS).find({"user_id": user_id}, {"_id": 0, "user_id": 0}).sort("updated_at", -1).limit(limit)
-    return list(rows)
+    """Mới cập nhật nhất trước. Cuộc trò chuyện tạo từ phiên bản cũ (Streamlit) không có
+    updated_at/created_at: lấy thời điểm tạo từ ObjectId của MongoDB."""
+    out = []
+    for row in collection(CHATS).find({"user_id": user_id}, {"user_id": 0}):
+        stamp = row.get("updated_at") or created_at(row)
+        out.append({"chat_id": row["chat_id"], "title": row.get("title") or "Cuộc trò chuyện", "updated_at": stamp})
+    out.sort(key=lambda r: str(r["updated_at"] or ""), reverse=True)
+    return out[:limit]
 
 
 def add_message(chat_id: str, role: str, content: str, sources: Optional[list[str]] = None,

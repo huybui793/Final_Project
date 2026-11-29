@@ -1,13 +1,68 @@
-.catalog{align-items:start}
-.collection-card summary{display:block}
-.collection-card .collection-info{position:relative;padding-bottom:40px}
-.collection-card .era-line{margin:2px 0 8px;font-size:12.5px}
-.collection-card .brief{margin:0;font-size:13.5px;line-height:1.65;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.collection-card[open] .brief{display:none}
-.collection-card .jump{position:absolute;right:20px;bottom:16px;margin:0;transition:transform .2s}
-.collection-card[open] .jump{transform:rotate(180deg)}
-.collection-card[open] .collection-info{padding-bottom:16px}
-.list-catalog .collection-card .collection-info{padding-bottom:21px}.list-catalog .collection-card .brief{display:none}.list-catalog .collection-card .jump{position:static}
-.detail-text .rel{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 4px}
-.detail-text .rel a{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid var(--line);border-radius:30px;font-size:12px;color:var(--ink)}
-.detail-text .rel a:hover{border-color:var(--rose);color:var(--rose)}
+.catalog {
+  align-items: start;
+}
+.collection-card summary {
+  display: block;
+}
+.collection-card .collection-info {
+  position: relative;
+  padding-bottom: 40px;
+}
+.collection-card .era-line {
+  margin: 2px 0 8px;
+  font-size: 12.5px;
+}
+.collection-card .brief {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.collection-card[open] .brief {
+  display: none;
+}
+.collection-card .jump {
+  position: absolute;
+  right: 20px;
+  bottom: 16px;
+  margin: 0;
+  transition: transform 0.2s;
+}
+.collection-card[open] .jump {
+  transform: rotate(180deg);
+}
+.collection-card[open] .collection-info {
+  padding-bottom: 16px;
+}
+.list-catalog .collection-card .collection-info {
+  padding-bottom: 21px;
+}
+.list-catalog .collection-card .brief {
+  display: none;
+}
+.list-catalog .collection-card .jump {
+  position: static;
+}
+.detail-text .rel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+.detail-text .rel a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: 30px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.detail-text .rel a:hover {
+  border-color: var(--rose);
+  color: var(--rose);
+}

@@ -1,13 +1,137 @@
-import {notFound,redirect} from 'next/navigation'
+/**
+ * Một route cho các trang đơn giản: /timeline, /library, /ai, /practice, /results, /atlas, /about,
+ * /login, /register. Mỗi trang có một hàm render riêng ở dưới.
+ */
+import {notFound, redirect} from 'next/navigation'
 import Link from 'next/link'
-import {LibraryHub} from '@/components/library-hub'
-import {Timeline} from '@/components/timeline'
 import {AccountForm} from '@/components/accounts'
-import {Chat} from '@/components/chat'
+import {Chat} from '@/components/chat/chat'
+import {LibraryHub} from '@/components/library-hub'
 import {Practice} from '@/components/practice'
 import {Results} from '@/components/results'
-import * as api from '@/lib/api'
-const info:Record<string,[string,string]>={timeline:['Dòng thời gian','Theo dấu sự kiện, con người và những thay đổi làm nên Việt Nam.'],library:['Thư viện tư liệu','Nhân vật, địa danh, câu chuyện và tư liệu gốc của lịch sử Việt Nam.'],ai:['Trợ lý lịch sử','Khám phá lịch sử Việt Nam qua những câu hỏi của bạn.'],practice:['Luyện tập','Củng cố kiến thức qua những câu hỏi lịch sử.'],results:['Kết quả học tập','Nhìn lại hành trình khám phá và những dấu mốc bạn đã chinh phục.'],atlas:['Hồ sơ lịch sử','Con người và vùng đất trong ký ức Việt Nam.'],about:['Về Sử Việt','Một không gian học tập dành cho những ai muốn hiểu thêm về Việt Nam.'],login:['Đăng nhập',''],register:['Đăng ký',''],admin:['Quản trị hệ thống','']}
-type Props={params:Promise<{section:string}>;searchParams:Promise<Record<string,string|undefined>>}
-export async function generateMetadata({params}:Props){return {title:info[(await params).section]?.[0]||'Không tìm thấy'}}
-export default async function Page({params,searchParams}:Props){const {section:s}=await params;const search=await searchParams;if(!info[s])notFound();if(s==='admin'){const user=await api.getCurrentUser();if(user?.role!=='admin')redirect('/login')}const user=s==='login'||s==='register'||s==='results'?await api.getCurrentUser():null;if(user&&(s==='login'||s==='register'))redirect('/');if(s==='login'||s==='register')return <AccountForm register={s==='register'}/>;if(s==='timeline')return <main><Timeline key={JSON.stringify(search)} initialId={search.id} initialPeriod={search.period}/></main>;const lib=s==='library';const profile=s==='atlas'?[...await api.getHistoricalFigures(),...await api.getHistoricalLocations()].find(p=>p.name===search.name):null;return <main className="wrap inner-page"><div className="eyebrow"><span className="rule"/>Sử Việt / Không gian học tập</div><h1>{profile?.name||info[s][0]}</h1><p>{info[s][1]}</p>{lib&&<LibraryHub key={JSON.stringify(search)+s} initialTab={search.tab} initialId={search.id} initialPeriod={search.period} items={await api.getLibraryResources()} periods={await api.getHistoricalPeriods()}/>} {s==='ai'&&<Chat suggestions={await api.getSuggestions()}/>} {s==='practice'&&<Practice quizzes={await api.getQuizList()}/>} {s==='results'&&<Results rows={await api.getLearningResults()} account={!!user}/>} {s==='atlas'&&<article className="tile mt-6"><h3>{profile?.name||'Chưa tìm thấy hồ sơ'}</h3><p>{profile?.description}</p><Link className="btn" href="/timeline">Khám phá dòng thời gian</Link></article>} {s==='about'&&<article className="tile mt-6"><h3>Lịch sử từ những dấu tích</h3><p>Sử Việt kết nối sự kiện, hiện vật và con người trong một kho tư liệu học tập tiếng Việt. Hình ảnh được phục dựng để minh họa; nội dung mô phỏng giúp người học khám phá, so sánh và tự kiểm tra kiến thức.</p><Link className="btn" href="/library">Khám phá thư viện →</Link></article>}</main>}
+import {Timeline} from '@/components/timeline'
+import {getCurrentUser} from '@/lib/api/auth'
+import {
+  getHistoricalFigures,
+  getHistoricalLocations,
+  getHistoricalPeriods,
+  getLibraryResources,
+} from '@/lib/api/catalog'
+import {getSuggestions} from '@/lib/api/chat'
+import {getLearningResults, getProgress, getQuizList} from '@/lib/api/quizzes'
+
+type Search = Record<string, string | undefined>
+type Props = {params: Promise<{section: string}>; searchParams: Promise<Search>}
+
+/** [tiêu đề, mô tả] của từng trang. */
+const PAGES: Record<string, [string, string]> = {
+  timeline: ['Dòng thời gian', 'Theo dấu sự kiện, con người và những thay đổi làm nên Việt Nam.'],
+  library: ['Thư viện tư liệu', 'Nhân vật, địa danh, câu chuyện và tư liệu gốc của lịch sử Việt Nam.'],
+  ai: ['Trợ lý lịch sử', 'Khám phá lịch sử Việt Nam qua những câu hỏi của bạn.'],
+  practice: ['Luyện tập', 'Củng cố kiến thức qua những câu hỏi lịch sử.'],
+  results: ['Kết quả học tập', 'Nhìn lại hành trình khám phá và những dấu mốc bạn đã chinh phục.'],
+  atlas: ['Hồ sơ lịch sử', 'Con người và vùng đất trong ký ức Việt Nam.'],
+  about: ['Về Sử Việt', 'Một không gian học tập dành cho những ai muốn hiểu thêm về Việt Nam.'],
+  login: ['Đăng nhập', ''],
+  register: ['Đăng ký', ''],
+}
+
+export async function generateMetadata({params}: Props) {
+  return {title: PAGES[(await params).section]?.[0] || 'Không tìm thấy'}
+}
+
+export default async function Page({params, searchParams}: Props) {
+  const {section} = await params
+  const search = await searchParams
+  if (!PAGES[section]) notFound()
+
+  if (section === 'login' || section === 'register') {
+    if (await getCurrentUser()) redirect('/')
+    return <AccountForm register={section === 'register'} />
+  }
+  if (section === 'timeline') {
+    return (
+      <main>
+        <Timeline key={JSON.stringify(search)} initialId={search.id} initialPeriod={search.period} />
+      </main>
+    )
+  }
+
+  const [title, description] = PAGES[section]
+  const profile = section === 'atlas' ? await findProfile(search.name) : null
+  return (
+    <main className="wrap inner-page">
+      <div className="eyebrow">
+        <span className="rule" />
+        Sử Việt / Không gian học tập
+      </div>
+      <h1>{profile?.name || title}</h1>
+      <p>{description}</p>
+      {await renderSection(section, search, profile)}
+    </main>
+  )
+}
+
+async function findProfile(name?: string) {
+  const all = [...(await getHistoricalFigures()), ...(await getHistoricalLocations())]
+  return all.find(p => p.name === name) ?? null
+}
+
+async function renderSection(
+  section: string,
+  search: Search,
+  profile: {name: string; description: string} | null,
+) {
+  switch (section) {
+    case 'library':
+      return (
+        <LibraryHub
+          key={JSON.stringify(search)}
+          initialTab={search.tab}
+          initialId={search.id}
+          initialPeriod={search.period}
+          items={await getLibraryResources()}
+          periods={await getHistoricalPeriods()}
+        />
+      )
+    case 'ai':
+      return (
+        <Chat
+          suggestions={await getSuggestions()}
+          signedIn={!!(await getCurrentUser())}
+          initialQuestion={search.q}
+        />
+      )
+    case 'practice':
+      return <Practice quizzes={await getQuizList()} />
+    case 'results': {
+      const user = await getCurrentUser()
+      return <Results rows={await getLearningResults()} account={!!user} progress={await getProgress()} />
+    }
+    case 'atlas':
+      return (
+        <article className="tile mt-6">
+          <h3>{profile?.name || 'Chưa tìm thấy hồ sơ'}</h3>
+          <p>{profile?.description}</p>
+          <Link className="btn" href="/timeline">
+            Khám phá dòng thời gian
+          </Link>
+        </article>
+      )
+    case 'about':
+      return (
+        <article className="tile mt-6">
+          <h3>Lịch sử từ những dấu tích</h3>
+          <p>
+            Sử Việt kết nối sự kiện, hiện vật và con người trong một kho tư liệu học tập tiếng Việt. Hình ảnh
+            được phục dựng để minh họa; nội dung mô phỏng giúp người học khám phá, so sánh và tự kiểm tra kiến
+            thức.
+          </p>
+          <Link className="btn" href="/library">
+            Khám phá thư viện →
+          </Link>
+        </article>
+      )
+  }
+  return null
+}

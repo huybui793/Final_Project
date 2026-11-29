@@ -132,7 +132,7 @@ class DocumentJobs:
 
             tag_documents(pages, owner_id=owner_id, file_hash=file_hash)
             store.get_knowledge_base().add_documents(pages)
-            documents.mark_indexed(file_hash, name, owner_id, pages=len(pages))
+            documents.mark_indexed(file_hash, name, owner_id, pages=len(pages), uploaded_by=self._uploader(job_id))
             self._update(job_id, status="done", eta_seconds=0)
         except RejectedDocument as exc:
             self._update(job_id, status="error", error=str(exc))
@@ -144,6 +144,11 @@ class DocumentJobs:
                 os.remove(temp_path)
             except OSError:
                 pass
+
+    def _uploader(self, job_id: str) -> Optional[str]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job.user_id if job else None
 
     def _prune(self) -> None:
         """Quên các tác vụ đã xong quá một giờ."""
