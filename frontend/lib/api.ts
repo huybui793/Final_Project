@@ -69,3 +69,21 @@ export async function manageListExams(){return mng<ManagedExam[]>('')}
 export async function manageGetExam(id:string){return mng<ExamDetail>('/'+encodeURIComponent(id))}
 export async function manageSaveExam(id:string,b:{title:string;deadline:string|null;duration_minutes:number|null;questions:Question[]}){return mng<{ok:boolean}>('/'+encodeURIComponent(id),'PUT',b)}
 export async function manageDeleteExam(id:string){return mng<{ok:boolean}>('/'+encodeURIComponent(id),'DELETE')}
+// Kiểm tra phiên đăng nhập còn hợp lệ không (tài khoản có thể vừa bị khóa, bị xóa hoặc đổi vai trò).
+// - 'invalid': backend trả 401 -> xóa cookie để người dùng thật sự bị đăng xuất.
+// - 'unknown': không kết nối được backend -> KHÔNG đăng xuất (tránh văng mọi người khi server khởi động lại).
+export type SessionState={status:'ok'|'none'|'invalid'|'unknown';role?:Profile['role']}
+export async function checkSession():Promise<SessionState>{
+  const t=await token()
+  if(!t)return {status:'none'}
+  try{
+    const me=await call<Profile>('/api/me',{token:t})
+    return {status:'ok',role:me.role}
+  }catch(e){
+    if(e instanceof ApiError&&e.status===401){
+      (await cookies()).delete(SESSION)
+      return {status:'invalid'}
+    }
+    return {status:'unknown'}
+  }
+}

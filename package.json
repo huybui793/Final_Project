@@ -1,10 +1,10 @@
-﻿{
+{
   "name": "final-project",
   "private": true,
   "scripts": {
     "dev": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",
-    "api": "python -m uvicorn api_server:app --host 127.0.0.1 --port 8000",
-    "test": "python -m unittest discover -s tests -t . -v"
+    "api": "python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000",
+    "test": "python -m pytest tests -q"
   }
 }

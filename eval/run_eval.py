@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bộ đánh giá RAG cho Sử Việt.
 
-Đánh giá từng tầng của pipeline trong core/rag_pipeline.py:
+Đánh giá từng tầng của pipeline RAG trong backend/rag/:
 
   1. ROUTING    check_relevance: câu hỏi nào được đưa vào RAG, câu nào rơi sang YouTube
   2. RETRIEVAL  ParentDocumentRetriever: Hit@k, MRR, context precision
@@ -20,7 +20,6 @@ import argparse
 import json
 import re
 import shutil
-import statistics
 import sys
 import time
 import unicodedata
@@ -154,38 +153,38 @@ def attach_gold_pages(rows, pdf_paths):
 # =========================================================
 
 def build_index(pdfs, chroma_dir, parent_dir, rebuild):
-    from core.pdf_process import (
-        add_documents_to_retriever, create_retriever, create_vector_store,
-        file_sha256, is_file_indexed, load_and_split_pdf, mark_file_indexed,
-    )
+    from backend.rag.scope import tag_documents
+    from backend.rag.store import KnowledgeBase, create_retriever, create_vector_store, file_sha256, load_pdf_pages
     if rebuild:
         for folder in (chroma_dir, parent_dir):
             if folder.exists():
                 shutil.rmtree(folder)
     vector_store = create_vector_store(str(chroma_dir))
     retriever = create_retriever(vector_store, str(parent_dir))
+    kb = KnowledgeBase(vector_store, retriever)
     for pdf in pdfs:
         file_hash = file_sha256(str(pdf))
-        if is_file_indexed(file_hash, str(chroma_dir)):
+        # Kho đánh giá dùng thư mục riêng; kiểm tra trùng ngay trong Chroma, không ghi vào MongoDB.
+        if vector_store.get(where={"file_hash": file_hash}, limit=1)["ids"]:
             print(f"[index] đã có, bỏ qua: {pdf.name}")
             continue
         print(f"[index] đang index {pdf.name} (PDF dài có thể mất vài chục phút do giới hạn quota)...")
-        documents = load_and_split_pdf(str(pdf), display_name=pdf.name)
-        add_documents_to_retriever(retriever, documents)
-        mark_file_indexed(file_hash, pdf.name, str(chroma_dir))
+        kb.add_documents(tag_documents(load_pdf_pages(str(pdf), display_name=pdf.name), file_hash=file_hash))
     return vector_store, retriever
 
 
 def probe(vector_store, query):
-    """Tín hiệu của cổng liên quan, lấy từ chính core.rag_pipeline (không viết lại logic).
+    """Tín hiệu của cổng liên quan, lấy từ chính backend.rag.relevance (không viết lại logic).
 
     Trả về (signals, analysis). `analysis` (alias, câu mở rộng, mốc thời gian) giống hệt
     những gì answer_question dùng ở production, nên truy xuất/sinh câu trả lời ở dưới
     cũng dùng câu đã mở rộng."""
-    from core.history_nlu import analyze_query
-    from core.rag_pipeline import gate_signals
+    from backend.rag.nlu import analyze_query
+    from backend.rag.relevance import gate_signals
+    from backend.rag.store import KnowledgeBase
     analysis = analyze_query(query)
-    return gate_signals(vector_store, query, analysis), analysis
+    results = KnowledgeBase(vector_store, None).search(analysis.expanded)
+    return gate_signals(results, query, analysis), analysis
 
 
 def serializable(signals):
@@ -317,7 +316,7 @@ def call_with_retry(fn, attempts=5, base_delay=15):
 
 
 def judge_answer(client, model, question, reference, context, answer):
-    from core import llm_provider
+    from backend.rag import llm as llm_provider
     prompt = (JUDGE_PROMPT
               .replace("@@QUESTION@@", question)
               .replace("@@REFERENCE@@", reference or "(không có)")
@@ -350,17 +349,17 @@ def looks_like_abstain(answer):
 
 
 def doc_label(doc):
-    from core.rag_pipeline import _format_sources
-    labels = _format_sources([getattr(doc, "metadata", {}) or {}])
+    from backend.rag.answer import format_sources
+    labels = format_sources([getattr(doc, "metadata", {}) or {}])
     return labels[0] if labels else "?"
 
 
 def evaluate_retrieval(retriever, row, search_query=None):
-    from core.rag_pipeline import _dedupe_documents
+    from backend.rag.answer import dedupe_documents
     start = time.perf_counter()
     docs = call_with_retry(lambda: retriever.invoke(search_query or row["question"]))
     elapsed = (time.perf_counter() - start) * 1000
-    ranked = _dedupe_documents(docs)[:TOP_K]
+    ranked = dedupe_documents(docs)[:TOP_K]
 
     evidence = [norm_text(e) for e in row.get("evidence", [])]
     gold_pages = set(row.get("gold_pages", []))
@@ -387,7 +386,7 @@ def evaluate_retrieval(retriever, row, search_query=None):
 def cited_pages(sources, source_name):
     """Số trang được trích dẫn cho `source_name`.
 
-    Hiểu định dạng nguồn của core.rag_pipeline._format_sources:
+    Hiểu định dạng nguồn của backend.rag.answer.format_sources:
     "a.pdf (trang 1, 3, 7–9); b.pdf (trang 2)"."""
     pages = set()
     for part in str(sources or "").split(";"):
@@ -409,10 +408,19 @@ def is_transient_text(text):
     return any(tag in str(text) for tag in TRANSIENT_TAGS)
 
 
+def generate_rag_answer(retriever, question, search_query=None, note=""):
+    """Truy xuất đoạn cha rồi sinh câu trả lời bằng đúng hàm production (backend.rag.answer)."""
+    from backend.rag.answer import generate_answer
+    docs = retriever.invoke(search_query or question)
+    out = generate_answer(question, docs, note=note)
+    if out.kind == "not_found":  # LLM báo tài liệu không có câu trả lời (production chuyển sang gợi ý video)
+        return {"answer": "Tài liệu không có thông tin để trả lời câu hỏi này.", "source": "", "error": None}
+    return {"answer": out.text, "source": "; ".join(out.sources), "error": out.debug.get("error")}
+
+
 def generate_with_retry(retriever, row, search_query, note, attempts=5, base_delay=20):
-    """generate_rag_answer nuốt exception và trả về {"error": ...}, nên call_with_retry không
+    """generate_answer nuốt exception và trả về lỗi trong kết quả, nên call_with_retry không
     thấy lỗi 429. Ở đây thử lại khi lỗi trả về là lỗi tạm thời."""
-    from core.rag_pipeline import generate_rag_answer
     out = {}
     for attempt in range(1, attempts + 1):
         out = call_with_retry(lambda: generate_rag_answer(
@@ -726,7 +734,7 @@ def main():
     from dotenv import load_dotenv
     load_dotenv(ROOT / ".env")
     import os
-    from core import llm_provider
+    from backend.rag import llm as llm_provider
     if not os.getenv("GEMINI_API_KEY"):
         raise SystemExit("Thiếu GEMINI_API_KEY trong .env (embedding luôn dùng Gemini)")
     if llm_provider.provider() == "anthropic" and not os.getenv("ANTHROPIC_API_KEY"):
@@ -734,17 +742,19 @@ def main():
     print(f"[llm] provider={llm_provider.provider()} model={llm_provider.model_name()} "
           f"fast={llm_provider.model_name(fast=True)}")
 
-    from core import rag_pipeline
-    from core.history_nlu import alias_note
+    from backend.config import settings
+    from backend.rag import relevance as rag_pipeline
+    from backend.rag.nlu import alias_note
+    topic_mode = settings.rag_topic_check
     current_cfg = (rag_pipeline.MAX_DISTANCE, rag_pipeline.MIN_MATCHED_WORDS)
     print(f"[gate] MAX_DISTANCE={current_cfg[0]} MIN_MATCHED_WORDS={current_cfg[1]} "
-          f"TOPIC_CHECK_MODE={rag_pipeline.TOPIC_CHECK_MODE} CONFIDENT_DISTANCE={rag_pipeline.CONFIDENT_DISTANCE}")
+          f"TOPIC_CHECK_MODE={topic_mode} CONFIDENT_DISTANCE={rag_pipeline.CONFIDENT_DISTANCE}")
 
     have_generation = not args.skip_generation
     have_judge = have_generation and not args.no_judge
     judge_ctx = None
     if have_judge:
-        judge_ctx = (None, args.judge_model)  # client do core.llm_provider quản lý
+        judge_ctx = (None, args.judge_model)  # client do backend.rag.llm quản lý
 
     vector_store, retriever = build_index(pdfs, ROOT / args.chroma_dir, ROOT / args.parent_dir, args.rebuild)
 
@@ -763,7 +773,7 @@ def main():
             note = alias_note(analysis.groups)
             start = time.perf_counter()
             rec["gate"], rec["gate_reason"] = call_with_retry(
-                lambda: rag_pipeline.decide_relevance(p, row["question"], raise_on_error=True))
+                lambda: rag_pipeline.decide(p, row["question"], raise_on_error=True))
             rec["gate_ms"] = (time.perf_counter() - start) * 1000
 
             context = ""
@@ -772,8 +782,8 @@ def main():
                 context = rec["retrieval"].pop("context")
             if have_generation and row["type"] in ("answerable", "unanswerable"):
                 if row["type"] == "unanswerable":
-                    from core.rag_pipeline import _dedupe_documents
-                    docs = _dedupe_documents(call_with_retry(lambda: retriever.invoke(search_query)))[:TOP_K]
+                    from backend.rag.answer import dedupe_documents
+                    docs = dedupe_documents(call_with_retry(lambda: retriever.invoke(search_query)))[:TOP_K]
                     context = "\n\n".join(f"[Tài liệu {i}]\n{d.page_content}" for i, d in enumerate(docs, 1))
                 rec["generation"] = evaluate_generation(retriever, row, context, judge_ctx, search_query, note)
                 err = rec["generation"].get("judge_error", "")
@@ -788,7 +798,7 @@ def main():
         time.sleep(args.sleep)
 
     summary = summarize(records, probes, current_cfg, have_generation, have_judge)
-    summary["topic_mode"] = rag_pipeline.TOPIC_CHECK_MODE
+    summary["topic_mode"] = topic_mode
     summary["llm_provider"] = llm_provider.provider()
     summary["llm_model"] = llm_provider.model_name()
     summary["confident_distance"] = rag_pipeline.CONFIDENT_DISTANCE
