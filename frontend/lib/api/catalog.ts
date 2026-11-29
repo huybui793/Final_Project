@@ -1,7 +1,6 @@
 'use server'
 /** Nội dung biên soạn sẵn (không gọi backend): thời kỳ, sự kiện, tư liệu, tìm kiếm nhanh. */
-import {ERAS, FEATURED_PEOPLE, FEATURED_PLACES, HIGHLIGHT_EVENTS, LIBRARY_ITEMS} from '../data/catalog'
-import {LIBRARY} from '../data/library-data'
+import {ERAS, FEATURED_PEOPLE, FEATURED_PLACES, HIGHLIGHT_EVENTS} from '../data/catalog'
 import {PEOPLE, PLACES, STORIES} from '../data/library-hub-data'
 import {EVENTS as TIMELINE_EVENTS} from '../data/timeline-data'
 import type {SearchHit} from '../types'
@@ -29,20 +28,15 @@ export async function getHistoricalLocations() {
   return FEATURED_PLACES
 }
 
-export async function getLibraryResources() {
-  return LIBRARY_ITEMS
-}
-
-/** [số sự kiện, số nhân vật, số địa danh + tư liệu] cho dòng thống kê trên trang chủ. */
+/** [số sự kiện, số nhân vật, số địa danh] cho dòng thống kê trên trang chủ. */
 export async function getArchiveStats() {
-  return [TIMELINE_EVENTS.length, PEOPLE.length, PLACES.length + LIBRARY.length]
+  return [TIMELINE_EVENTS.length, PEOPLE.length, PLACES.length]
 }
 
-/** Tìm nhanh (phím "/") trên mọi nội dung: sự kiện, tư liệu, thời kỳ, nhân vật, địa danh, câu chuyện. */
+/** Tìm nhanh (phím "/") trên mọi nội dung: sự kiện, thời kỳ, nhân vật, địa danh, câu chuyện. */
 export async function searchHistory(q: string): Promise<SearchHit[]> {
   const hits: SearchHit[] = [
     ...TIMELINE_EVENTS.map(e => ({title: e.title, category: 'Sự kiện', href: '/timeline?id=' + e.id})),
-    ...LIBRARY_ITEMS.map(e => ({title: e.title, category: 'Tư liệu', href: '/library?id=' + e.id})),
     ...ERAS.map(p => ({
       title: p.title,
       category: 'Thời kỳ',

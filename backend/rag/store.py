@@ -12,6 +12,7 @@ import hashlib
 import logging
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -52,12 +53,89 @@ def load_pdf_pages(path: str, display_name: Optional[str] = None) -> list:
     return pages
 
 
+# ------------------------------------------------------------ giới hạn tốc độ embedding
+class RateLimiter:
+    """Cửa sổ trượt 60 giây: chờ cho tới khi gửi thêm `n` đoạn mà không vượt `per_minute`."""
+
+    def __init__(self, per_minute: int, clock=time.monotonic, sleep=time.sleep):
+        self.per_minute = max(1, per_minute)
+        self._sent: deque[tuple[float, int]] = deque()
+        self._lock = threading.Lock()
+        self._clock, self._sleep = clock, sleep
+
+    def acquire(self, n: int) -> None:
+        n = min(n, self.per_minute)
+        with self._lock:
+            while True:
+                now = self._clock()
+                while self._sent and now - self._sent[0][0] >= 60:
+                    self._sent.popleft()
+                used = sum(count for _, count in self._sent)
+                if used + n <= self.per_minute:
+                    self._sent.append((now, n))
+                    return
+                self._sleep(max(0.5, 60 - (now - self._sent[0][0])))
+
+
+class DailyQuotaExceeded(RuntimeError):
+    """Hết hạn mức embedding trong ngày: thử lại cũng vô ích cho tới khi Google cấp lại hạn mức."""
+
+
+def _is_daily_quota_error(exc: Exception) -> bool:
+    text = str(exc)
+    return "PerDay" in text or "per day" in text
+
+
+class ThrottledEmbeddings:
+    """Bọc mô hình embedding: chia nhỏ danh sách đoạn và giữ tốc độ dưới hạn mức mỗi phút.
+
+    Vì sao cần? Gói miễn phí của Gemini chỉ cho 100 đoạn / phút. Một lô 10 trang giáo trình
+    chữ dày tách ra hơn 100 đoạn nhỏ, nên gửi nguyên lô thì chờ bao lâu cũng bị từ chối (429).
+    Đặt EMBED_PER_MINUTE cao hơn nếu dùng gói trả phí.
+    """
+
+    CHUNK = 20  # số đoạn mỗi lần gọi API
+    RETRY_WAIT = 60
+
+    def __init__(self, inner, per_minute: int, sleep=time.sleep):
+        self.inner = inner
+        self.limiter = RateLimiter(per_minute, sleep=sleep)
+        self._sleep = sleep
+
+    def _call(self, fn, n: int, attempts: int = 4):
+        for attempt in range(1, attempts + 1):
+            self.limiter.acquire(n)
+            try:
+                return fn()
+            except Exception as exc:  # noqa: BLE001
+                if _is_daily_quota_error(exc):
+                    raise DailyQuotaExceeded(
+                        "Đã hết hạn mức embedding trong ngày của gói miễn phí Gemini (1.000 đoạn/ngày). "
+                        "Hạn mức được cấp lại khoảng 15:00 (giờ Việt Nam); có thể bật thanh toán để tăng hạn mức."
+                    ) from exc
+                if not _is_quota_error(exc) or attempt == attempts:
+                    raise
+                log.warning("Embedding chạm hạn mức, chờ %ss (%d/%d)", self.RETRY_WAIT, attempt, attempts)
+                self._sleep(self.RETRY_WAIT)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), self.CHUNK):
+            part = texts[start:start + self.CHUNK]
+            vectors.extend(self._call(lambda: self.inner.embed_documents(part), len(part)))
+        return vectors
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._call(lambda: self.inner.embed_query(text), 1)
+
+
 # ------------------------------------------------------------ tạo kho
 def create_vector_store(persist_directory: str):
     from langchain_chroma import Chroma
     from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
-    embeddings = GoogleGenerativeAIEmbeddings(model=EMBEDDING_MODEL, google_api_key=settings.gemini_api_key)
+    gemini = GoogleGenerativeAIEmbeddings(model=EMBEDDING_MODEL, google_api_key=settings.gemini_api_key)
+    embeddings = ThrottledEmbeddings(gemini, settings.embed_per_minute)
     return Chroma(collection_name=COLLECTION_NAME, persist_directory=persist_directory, embedding_function=embeddings)
 
 
@@ -114,24 +192,15 @@ class KnowledgeBase:
         return [d for d in self.retriever.docstore.mget(ids) if d is not None]
 
     # ---------------------------------------------------- nạp
-    def add_documents(self, documents: list, batch_size: int = BATCH_PAGES, max_retries: int = 5) -> None:
-        """Nạp theo lô. Chạm quota embedding (429) thì chờ 30s, 60s, ... rồi thử lại lô đó.
+    def add_documents(self, documents: list, batch_size: int = BATCH_PAGES) -> None:
+        """Nạp theo lô trang. Tốc độ và việc thử lại khi chạm hạn mức do ThrottledEmbeddings lo.
 
-        Lô bị lỗi chưa được ghi vào kho nên thử lại không tạo dữ liệu trùng.
+        Lỗi giữa chừng thì ném ra: phía gọi phải xóa phần đã nạp dở (xem delete_file)
+        để lần nạp sau không bị trùng hoặc thiếu trang.
         """
         total = len(documents)
         for start in range(0, total, batch_size):
-            batch = documents[start:start + batch_size]
-            for attempt in range(1, max_retries + 1):
-                try:
-                    self.retriever.add_documents(batch)
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    if not _is_quota_error(exc) or attempt == max_retries:
-                        raise
-                    wait = 30 * attempt
-                    log.warning("Hết quota embedding, chờ %ss rồi thử lại (%d/%d)", wait, attempt, max_retries)
-                    time.sleep(wait)
+            self.retriever.add_documents(documents[start:start + batch_size])
             log.info("Đã nạp %d/%d trang", min(start + batch_size, total), total)
 
     # ---------------------------------------------------- xóa

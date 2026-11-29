@@ -95,7 +95,7 @@ export default async function Home() {
               {[ScrollText, UsersRound, Landmark].map((Icon, i) => (
                 <span key={i}>
                   <Icon />
-                  <b>{stats[i]}</b> {['sự kiện', 'nhân vật', 'địa danh & tư liệu'][i]}
+                  <b>{stats[i]}</b> {['sự kiện', 'nhân vật', 'địa danh'][i]}
                 </span>
               ))}
             </div>

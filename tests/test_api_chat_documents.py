@@ -178,3 +178,16 @@ def test_teacher_manages_the_shared_store(client, make_user, indexing):
     # Học sinh tải PDF riêng: không hiện trong kho chung.
     upload(client, student, content=PDF + b"rieng")
     assert client.get("/api/manage/documents", headers=teacher).json() == []
+
+
+def test_failed_indexing_removes_partial_chunks(client, make_user, indexing):
+    _, headers = make_user()
+
+    def fail(documents, **_):
+        indexing.added.extend(documents)
+        raise RuntimeError("429 hết hạn mức giữa chừng")
+
+    indexing.add_documents = fail
+    job = upload(client, headers).json()
+    assert client.get(f"/api/documents/{job['id']}", headers=headers).json()["status"] == "error"
+    assert len(indexing.deleted) == 1  # phần nạp dở đã được dọn

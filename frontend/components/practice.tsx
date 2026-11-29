@@ -7,7 +7,6 @@ import {ArrowRight, BookOpenCheck, Check, Clock3, ShieldCheck} from 'lucide-reac
 import './exam-modes.css'
 import {startQuiz, submitQuiz} from '@/lib/api/quizzes'
 import type {Quiz, Result} from '@/lib/types'
-import {Button} from '@/components/ui/button'
 import {DeadlineBadge} from '@/components/deadline-badge'
 
 const MAX_LEAVES = 3 // số lần được rời khỏi bài kiểm tra trước khi bị tự nộp
@@ -349,8 +348,8 @@ export function Practice({quizzes}: {quizzes: Quiz[]}) {
         {locked && !error && <p role="status">Đã hết giờ, đang nộp bài…</p>}
         {error && <p role="alert">{error}</p>}
         <div className="actions">
-          <Button
-            size="lg"
+          <button
+            className="btn primary"
             disabled={pick < 0 || busy || locked}
             onClick={() => (checked || graded ? next() : setChecked(true))}
           >
@@ -361,7 +360,7 @@ export function Practice({quizzes}: {quizzes: Quiz[]}) {
                 : ans.length + 1 === quiz.questions.length
                   ? 'Hoàn thành'
                   : 'Câu tiếp theo'}
-          </Button>
+          </button>
           {!isTest && (
             <button className="btn" onClick={() => start(null)}>
               Chọn bài khác

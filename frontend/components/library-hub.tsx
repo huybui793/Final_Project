@@ -5,17 +5,14 @@ import {Search, X, ArrowRight, ChevronLeft, ChevronRight} from 'lucide-react'
 import {EVENTS, PERIODS, periodOf, dateLabel, yearLabel} from '@/lib/data/timeline-data'
 import {PEOPLE, PLACES, STORIES, PEOPLE_GROUPS, PLACE_KINDS, PLACE_GEO} from '@/lib/data/library-hub-data'
 import {PlaceMap, MAP_VIEWS, type MapView} from './place-map'
-import {Collection} from './collection'
-import type {Entry, Period} from '@/lib/types'
 import './timeline.css'
 import './library-hub.css'
 
-type Tab = 'people' | 'places' | 'stories' | 'collection'
+type Tab = 'people' | 'places' | 'stories'
 const TABS: [Tab, string][] = [
   ['people', 'Nhân vật'],
   ['places', 'Địa danh'],
   ['stories', 'Câu chuyện'],
-  ['collection', 'Bộ sưu tập'],
 ]
 const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd')
 // Màu dịu theo nhóm, cùng tông với dòng thời gian.
@@ -71,38 +68,23 @@ const PLACE_CARDS: Card[] = PLACES.map(([name, region, kind, year, summary, rela
   kind: 'place',
 }))
 
-export function LibraryHub({
-  items,
-  periods,
-  initialTab,
-  initialId,
-  initialPeriod,
-}: {
-  items: Entry[]
-  periods: Period[]
-  initialTab?: string
-  initialId?: string
-  initialPeriod?: string
-}) {
+export function LibraryHub({initialTab, initialId}: {initialTab?: string; initialId?: string}) {
   const guess: Tab =
-    initialId?.[0] === 'r'
-      ? 'collection'
-      : initialId?.[0] === 'l'
-        ? 'places'
-        : initialId?.[0] === 's'
-          ? 'stories'
-          : TABS.some(t => t[0] === initialTab)
-            ? (initialTab as Tab)
-            : 'people'
+    initialId?.[0] === 'l'
+      ? 'places'
+      : initialId?.[0] === 's'
+        ? 'stories'
+        : TABS.some(t => t[0] === initialTab)
+          ? (initialTab as Tab)
+          : 'people'
   const [tab, setTab] = useState<Tab>(guess)
   const [q, setQ] = useState(''),
     [tag, setTag] = useState(''),
     [period, setPeriod] = useState('')
   const [view, setView] = useState<MapView>('all'),
     [hov, setHov] = useState<string>()
-  const [sel, setSel] = useState<string | undefined>(
-    initialId && initialId[0] !== 'r' ? initialId : undefined,
-  )
+  // Mã bắt đầu bằng "r" thuộc tab Bộ sưu tập cũ (đã bỏ): bỏ qua.
+  const [sel, setSel] = useState<string | undefined>(initialId?.[0] === 'r' ? undefined : initialId)
   useEffect(() => {
     try {
       const u = new URL(location.href)
@@ -161,14 +143,7 @@ export function LibraryHub({
     stories.find(s => s.id === sel) || STORIES.map((s, i) => ({...s, id: 's' + i})).find(s => s.id === sel)
   const idx = chosen ? shown.findIndex(c => c.id === chosen.id) : -1
   const tags = tab === 'people' ? PEOPLE_GROUPS : PLACE_KINDS
-  const count = (t: Tab) =>
-    t === 'people'
-      ? PEOPLE.length
-      : t === 'places'
-        ? PLACES.length
-        : t === 'stories'
-          ? STORIES.length
-          : items.length
+  const count = (t: Tab) => (t === 'people' ? PEOPLE.length : t === 'places' ? PLACES.length : STORIES.length)
 
   return (
     <div className="lh">
@@ -187,148 +162,138 @@ export function LibraryHub({
         ))}
       </div>
 
-      {tab === 'collection' ? (
-        <Collection
-          isLibrary
-          items={items}
-          periods={periods}
-          initialId={initialId?.[0] === 'r' ? initialId : undefined}
-          initialPeriod={initialPeriod}
-        />
-      ) : (
-        <>
-          <div className="lh-bar">
-            <label className="search-field">
-              <Search size={16} />
-              <input
-                aria-label="Tìm kiếm"
-                placeholder={
-                  tab === 'people' ? 'Tìm nhân vật…' : tab === 'places' ? 'Tìm địa danh…' : 'Tìm câu chuyện…'
-                }
-                value={q}
-                onChange={e => setQ(e.target.value)}
-              />
-            </label>
-            {tab !== 'stories' && (
-              <select aria-label="Lọc theo thời kỳ" value={period} onChange={e => setPeriod(e.target.value)}>
-                <option value="">Tất cả thời kỳ</option>
-                {PERIODS.filter(p => base.some(c => periodOf(c.year).id === p.id)).map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.title}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+      <>
+        <div className="lh-bar">
+          <label className="search-field">
+            <Search size={16} />
+            <input
+              aria-label="Tìm kiếm"
+              placeholder={
+                tab === 'people' ? 'Tìm nhân vật…' : tab === 'places' ? 'Tìm địa danh…' : 'Tìm câu chuyện…'
+              }
+              value={q}
+              onChange={e => setQ(e.target.value)}
+            />
+          </label>
           {tab !== 'stories' && (
-            <div className="lh-chips">
-              <button className={!tag ? 'on' : ''} onClick={() => setTag('')}>
-                Tất cả
-              </button>
-              {tags.map(t => (
-                <button
-                  key={t}
-                  className={tag === t ? 'on' : ''}
-                  style={{'--c': COLOR[t]} as CSSProperties}
-                  onClick={() => setTag(tag === t ? '' : t)}
-                >
-                  <i />
-                  {t}
-                  <em>{base.filter(c => c.tag === t).length}</em>
-                </button>
+            <select aria-label="Lọc theo thời kỳ" value={period} onChange={e => setPeriod(e.target.value)}>
+              <option value="">Tất cả thời kỳ</option>
+              {PERIODS.filter(p => base.some(c => periodOf(c.year).id === p.id)).map(p => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
               ))}
-            </div>
+            </select>
           )}
-          <small className="lh-count" aria-live="polite">
-            {tab === 'stories'
-              ? stories.length + ' câu chuyện'
-              : shown.length + (tab === 'people' ? ' nhân vật' : ' địa danh')}
-          </small>
-
-          {tab === 'stories' ? (
-            <div className="lh-grid stories">
-              {stories.map((s, i) => (
-                <button key={s.id} className="lh-card story" onClick={() => setSel(s.id)}>
-                  <small className="kick">
-                    Câu chuyện {i + 1} · {s.kicker}
-                  </small>
-                  <h3>{s.title}</h3>
-                  <p>{s.intro}</p>
-                  <span className="foot">
-                    {s.steps.length} bước <ArrowRight size={13} />
-                  </span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className={tab === 'places' ? 'lh-split' : undefined}>
-              {tab === 'places' && (
-                <aside className="lh-map">
-                  <div className="lh-views">
-                    {(Object.keys(MAP_VIEWS) as MapView[]).map(k => (
-                      <button key={k} className={view === k ? 'on' : ''} onClick={() => setView(k)}>
-                        {MAP_VIEWS[k].name}
-                      </button>
-                    ))}
-                  </div>
-                  <PlaceMap
-                    points={points}
-                    view={view}
-                    selected={sel}
-                    hover={hov}
-                    onSelect={setSel}
-                    onHover={setHov}
-                  />
-                  <p className="note">
-                    Vị trí gần đúng. Các điểm sát nhau được tách ra để dễ bấm; chọn “Châu thổ sông Hồng” để
-                    xem rõ hơn.
-                  </p>
-                </aside>
-              )}
-              <div className={'lh-grid' + (tab === 'places' ? ' two' : '')}>
-                {shown.map(c => (
-                  <button
-                    key={c.id}
-                    className={'lh-card' + (hov === c.id || sel === c.id ? ' hot' : '')}
-                    style={{'--c': COLOR[c.tag]} as CSSProperties}
-                    onMouseEnter={() => setHov(c.id)}
-                    onMouseLeave={() => setHov(undefined)}
-                    onClick={() => setSel(c.id)}
-                  >
-                    <span className="badge" aria-hidden>
-                      {c.kind === 'person' ? initials(c.title) : c.title[0]}
-                    </span>
-                    <div>
-                      <small className="kick">{c.meta}</small>
-                      <h3>{c.title}</h3>
-                      <p>{c.summary}</p>
-                      <span className="foot">
-                        <i />
-                        {c.tag}
-                      </span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          {tab !== 'stories' && !shown.length && (
-            <div className="empty">
-              Chưa có kết quả phù hợp.
+        </div>
+        {tab !== 'stories' && (
+          <div className="lh-chips">
+            <button className={!tag ? 'on' : ''} onClick={() => setTag('')}>
+              Tất cả
+            </button>
+            {tags.map(t => (
               <button
-                className="btn"
-                onClick={() => {
-                  setQ('')
-                  setTag('')
-                  setPeriod('')
-                }}
+                key={t}
+                className={tag === t ? 'on' : ''}
+                style={{'--c': COLOR[t]} as CSSProperties}
+                onClick={() => setTag(tag === t ? '' : t)}
               >
-                Xóa bộ lọc
+                <i />
+                {t}
+                <em>{base.filter(c => c.tag === t).length}</em>
               </button>
+            ))}
+          </div>
+        )}
+        <small className="lh-count" aria-live="polite">
+          {tab === 'stories'
+            ? stories.length + ' câu chuyện'
+            : shown.length + (tab === 'people' ? ' nhân vật' : ' địa danh')}
+        </small>
+
+        {tab === 'stories' ? (
+          <div className="lh-grid stories">
+            {stories.map((s, i) => (
+              <button key={s.id} className="lh-card story" onClick={() => setSel(s.id)}>
+                <small className="kick">
+                  Câu chuyện {i + 1} · {s.kicker}
+                </small>
+                <h3>{s.title}</h3>
+                <p>{s.intro}</p>
+                <span className="foot">
+                  {s.steps.length} bước <ArrowRight size={13} />
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className={tab === 'places' ? 'lh-split' : undefined}>
+            {tab === 'places' && (
+              <aside className="lh-map">
+                <div className="lh-views">
+                  {(Object.keys(MAP_VIEWS) as MapView[]).map(k => (
+                    <button key={k} className={view === k ? 'on' : ''} onClick={() => setView(k)}>
+                      {MAP_VIEWS[k].name}
+                    </button>
+                  ))}
+                </div>
+                <PlaceMap
+                  points={points}
+                  view={view}
+                  selected={sel}
+                  hover={hov}
+                  onSelect={setSel}
+                  onHover={setHov}
+                />
+                <p className="note">
+                  Vị trí gần đúng. Các điểm sát nhau được tách ra để dễ bấm; chọn “Châu thổ sông Hồng” để xem
+                  rõ hơn.
+                </p>
+              </aside>
+            )}
+            <div className={'lh-grid' + (tab === 'places' ? ' two' : '')}>
+              {shown.map(c => (
+                <button
+                  key={c.id}
+                  className={'lh-card' + (hov === c.id || sel === c.id ? ' hot' : '')}
+                  style={{'--c': COLOR[c.tag]} as CSSProperties}
+                  onMouseEnter={() => setHov(c.id)}
+                  onMouseLeave={() => setHov(undefined)}
+                  onClick={() => setSel(c.id)}
+                >
+                  <span className="badge" aria-hidden>
+                    {c.kind === 'person' ? initials(c.title) : c.title[0]}
+                  </span>
+                  <div>
+                    <small className="kick">{c.meta}</small>
+                    <h3>{c.title}</h3>
+                    <p>{c.summary}</p>
+                    <span className="foot">
+                      <i />
+                      {c.tag}
+                    </span>
+                  </div>
+                </button>
+              ))}
             </div>
-          )}
-        </>
-      )}
+          </div>
+        )}
+        {tab !== 'stories' && !shown.length && (
+          <div className="empty">
+            Chưa có kết quả phù hợp.
+            <button
+              className="btn"
+              onClick={() => {
+                setQ('')
+                setTag('')
+                setPeriod('')
+              }}
+            >
+              Xóa bộ lọc
+            </button>
+          </div>
+        )}
+      </>
 
       {(chosen || story) && (
         <>

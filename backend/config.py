@@ -60,6 +60,9 @@ class Settings:
     # --- Bài kiểm tra ---
     submit_grace_seconds: int = 20  # chênh lệch cho phép do độ trễ mạng khi nộp bài
 
+    # --- Hạn mức embedding (gói miễn phí của Gemini: 100 đoạn / phút) ---
+    embed_per_minute: int = field(default_factory=lambda: _env_int("EMBED_PER_MINUTE", 90))
+
     rate_limit_disabled: bool = field(default_factory=lambda: _env("RATE_LIMIT_DISABLED") == "1")
 
     def require_session_secret(self) -> None:

@@ -11,12 +11,7 @@ import {Practice} from '@/components/practice'
 import {Results} from '@/components/results'
 import {Timeline} from '@/components/timeline'
 import {getCurrentUser} from '@/lib/api/auth'
-import {
-  getHistoricalFigures,
-  getHistoricalLocations,
-  getHistoricalPeriods,
-  getLibraryResources,
-} from '@/lib/api/catalog'
+import {getHistoricalFigures, getHistoricalLocations} from '@/lib/api/catalog'
 import {getSuggestions} from '@/lib/api/chat'
 import {getLearningResults, getProgress, getQuizList} from '@/lib/api/quizzes'
 
@@ -84,16 +79,7 @@ async function renderSection(
 ) {
   switch (section) {
     case 'library':
-      return (
-        <LibraryHub
-          key={JSON.stringify(search)}
-          initialTab={search.tab}
-          initialId={search.id}
-          initialPeriod={search.period}
-          items={await getLibraryResources()}
-          periods={await getHistoricalPeriods()}
-        />
-      )
+      return <LibraryHub key={JSON.stringify(search)} initialTab={search.tab} initialId={search.id} />
     case 'ai':
       return (
         <Chat

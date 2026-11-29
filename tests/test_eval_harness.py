@@ -2,6 +2,8 @@
 import importlib.util
 import json
 import types
+
+import pytest
 from pathlib import Path
 
 
@@ -69,3 +71,40 @@ def test_not_in_documents_counts_as_abstain(llm):
     llm.text_reply = "KHONG_CO_TRONG_TAI_LIEU"
     retriever = types.SimpleNamespace(invoke=lambda q: [types.SimpleNamespace(page_content="x", metadata={})])
     assert ev.looks_like_abstain(ev.generate_rag_answer(retriever, "q")["answer"])
+
+
+def test_indexing_resumes_where_it_stopped(tmp_path, monkeypatch):
+    """Hết hạn mức giữa chừng -> lần sau nạp tiếp từ lô chưa xong, không nạp lại từ đầu."""
+    from backend.rag import store
+
+    pages = [types.SimpleNamespace(page_content=f"trang {i}", metadata={}) for i in range(25)]
+    added, fail_at = [], [2]  # lô thứ 3 (trang 21–25) gặp lỗi ở lần chạy đầu
+
+    class KB:
+        def __init__(self, *a):
+            pass
+
+        def add_documents(self, batch):
+            if len(added) == fail_at[0]:
+                fail_at[0] = -1
+                raise store.DailyQuotaExceeded("hết hạn mức")
+            added.append([p.page_content for p in batch])
+
+        def delete_file(self, *a):
+            raise AssertionError("không được xóa phần đã nạp")
+
+    vs = types.SimpleNamespace(get=lambda **kw: {"ids": ["có"] if added else []})
+    monkeypatch.setattr(store, "create_vector_store", lambda d: vs)
+    monkeypatch.setattr(store, "create_retriever", lambda v, d: None)
+    monkeypatch.setattr(store, "KnowledgeBase", KB)
+    monkeypatch.setattr(store, "file_sha256", lambda p: "h1")
+    monkeypatch.setattr(store, "load_pdf_pages", lambda p, display_name=None: pages)
+    pdf = tmp_path / "gt.pdf"
+
+    with pytest.raises(store.DailyQuotaExceeded):
+        ev.build_index([pdf], tmp_path / "db", tmp_path / "parents", rebuild=False)
+    assert (tmp_path / "db" / "indexed" / "h1.progress").read_text() == "20"
+
+    ev.build_index([pdf], tmp_path / "db", tmp_path / "parents", rebuild=False)
+    assert added[-1] == [f"trang {i}" for i in range(20, 25)]  # chỉ nạp tiếp 5 trang còn lại
+    assert len(added) == 3 and (tmp_path / "db" / "indexed" / "h1").exists()

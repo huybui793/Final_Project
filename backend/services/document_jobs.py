@@ -138,12 +138,22 @@ class DocumentJobs:
             self._update(job_id, status="error", error=str(exc))
         except Exception:  # noqa: BLE001
             log.exception("Không nạp được tài liệu %s", name)
+            self._cleanup(owner_id, file_hash)
             self._update(job_id, status="error", error="Không xử lý được tài liệu. Vui lòng thử lại sau.")
         finally:
             try:
                 os.remove(temp_path)
             except OSError:
                 pass
+
+    @staticmethod
+    def _cleanup(owner_id: Optional[str], file_hash: str) -> None:
+        """Xóa các lô đã nạp dở của file bị lỗi, để tải lại không bị trùng đoạn."""
+        try:
+            if not documents.is_indexed(file_hash, owner_id):
+                store.get_knowledge_base().delete_file(owner_id, file_hash)
+        except Exception:  # noqa: BLE001
+            log.exception("Không dọn được phần nạp dở của %s", file_hash)
 
     def _uploader(self, job_id: str) -> Optional[str]:
         with self._lock:

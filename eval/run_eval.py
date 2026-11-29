@@ -154,7 +154,8 @@ def attach_gold_pages(rows, pdf_paths):
 
 def build_index(pdfs, chroma_dir, parent_dir, rebuild):
     from backend.rag.scope import tag_documents
-    from backend.rag.store import KnowledgeBase, create_retriever, create_vector_store, file_sha256, load_pdf_pages
+    from backend.rag.store import (BATCH_PAGES, KnowledgeBase, create_retriever, create_vector_store, file_sha256,
+                                   load_pdf_pages)
     if rebuild:
         for folder in (chroma_dir, parent_dir):
             if folder.exists():
@@ -162,14 +163,28 @@ def build_index(pdfs, chroma_dir, parent_dir, rebuild):
     vector_store = create_vector_store(str(chroma_dir))
     retriever = create_retriever(vector_store, str(parent_dir))
     kb = KnowledgeBase(vector_store, retriever)
+    # Tiến độ nạp của mỗi file: indexed/<hash>.progress = số trang đã nạp xong, indexed/<hash> = đã xong hết.
+    # Bị ngắt (vd. hết hạn mức) thì lần chạy sau NẠP TIẾP từ trang đó, không tốn lại hạn mức cho phần đã nạp.
+    done_dir = chroma_dir / "indexed"
+    done_dir.mkdir(parents=True, exist_ok=True)
     for pdf in pdfs:
         file_hash = file_sha256(str(pdf))
-        # Kho đánh giá dùng thư mục riêng; kiểm tra trùng ngay trong Chroma, không ghi vào MongoDB.
-        if vector_store.get(where={"file_hash": file_hash}, limit=1)["ids"]:
+        finished, progress = done_dir / file_hash, done_dir / (file_hash + ".progress")
+        if finished.exists():
             print(f"[index] đã có, bỏ qua: {pdf.name}")
             continue
-        print(f"[index] đang index {pdf.name} (PDF dài có thể mất vài chục phút do giới hạn quota)...")
-        kb.add_documents(tag_documents(load_pdf_pages(str(pdf), display_name=pdf.name), file_hash=file_hash))
+        start = int(progress.read_text()) if progress.exists() else 0
+        if start == 0 and vector_store.get(where={"file_hash": file_hash}, limit=1)["ids"]:
+            print(f"[index] {pdf.name}: phần nạp dở không rõ tiến độ -> xóa và nạp lại")
+            kb.delete_file(None, file_hash)
+        pages = tag_documents(load_pdf_pages(str(pdf), display_name=pdf.name), file_hash=file_hash)
+        print(f"[index] đang index {pdf.name}: trang {start + 1}–{len(pages)} "
+              f"(gói miễn phí ~90 đoạn/phút, tối đa 1.000 đoạn/ngày)...")
+        for batch_start in range(start, len(pages), BATCH_PAGES):
+            kb.add_documents(pages[batch_start:batch_start + BATCH_PAGES])
+            progress.write_text(str(min(batch_start + BATCH_PAGES, len(pages))))
+        finished.write_text(pdf.name, encoding="utf-8")
+        progress.unlink(missing_ok=True)
     return vector_store, retriever
 
 
@@ -756,7 +771,12 @@ def main():
     if have_judge:
         judge_ctx = (None, args.judge_model)  # client do backend.rag.llm quản lý
 
-    vector_store, retriever = build_index(pdfs, ROOT / args.chroma_dir, ROOT / args.parent_dir, args.rebuild)
+    from backend.rag.store import DailyQuotaExceeded
+    try:
+        vector_store, retriever = build_index(pdfs, ROOT / args.chroma_dir, ROOT / args.parent_dir, args.rebuild)
+    except DailyQuotaExceeded as exc:
+        print(f"\n[index] DỪNG: {exc}\nChạy lại đúng lệnh này sau khi có hạn mức: chương trình nạp tiếp từ chỗ đã dừng.")
+        raise SystemExit(2)
 
     records, probes = [], {}
     for index, row in enumerate(rows, start=1):
