@@ -62,13 +62,13 @@ Mỗi dòng một JSON:
 
 ## Cổng liên quan và bước kiểm tra chủ đề
 
-`core/rag_pipeline.py` quyết định theo thứ tự: không có từ đặc trưng → khoảng cách > `MAX_DISTANCE` → ít hơn `MIN_MATCHED_WORDS` từ trùng → **kiểm tra chủ đề bằng LLM** (chỉ ở vùng khoảng cách `CONFIDENT_DISTANCE` < d ≤ `MAX_DISTANCE`).
+`backend/rag/relevance.py` quyết định theo thứ tự: không có từ đặc trưng → khoảng cách > `MAX_DISTANCE` → ít hơn `MIN_MATCHED_WORDS` từ trùng → **kiểm tra chủ đề bằng LLM** (chỉ ở vùng khoảng cách `CONFIDENT_DISTANCE` < d ≤ `MAX_DISTANCE`).
 Chọn chế độ bằng biến môi trường `RAG_TOPIC_CHECK`: `gray` (mặc định), `always` (chặt nhất, chậm hơn), `off` (hành vi cũ, để so sánh trước/sau).
 Báo cáo có mục "Lý do quyết định của cổng" để thấy từng câu bị chặn hay cho qua ở bước nào.
 
 ## Khớp với code production (cập nhật)
 
-Harness dùng đúng các hàm của `core/`, nên kết quả phản ánh hệ thống đang chạy:
+Harness dùng đúng các hàm của `backend/rag/`, nên kết quả phản ánh hệ thống đang chạy:
 
 - **Cổng liên quan**: `analyze_query` → `gate_signals` → `decide_relevance` (khoảng cách, từ khóa trùng *không tính từ trong tên riêng*, alias, kiểm tra chủ đề bằng LLM).
 - **Truy xuất và sinh câu trả lời** dùng câu hỏi đã mở rộng alias và `alias_note`, giống `answer_question`.

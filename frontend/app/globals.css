@@ -249,3 +249,8 @@ textarea.field{resize:vertical}
 @media(max-width:1000px){.dash-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.dash-kpi:nth-child(4){border-left:0}.dash-kpi:nth-child(n+4){border-top:1px solid var(--line)}}
 @media(max-width:900px){.dash-row.r-wide,.dash-row.r-even{grid-template-columns:1fr}}
 @media(max-width:560px){.dash-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.dash-kpi:nth-child(odd){border-left:0}.dash-kpi:nth-child(n+3){border-top:1px solid var(--line)}.dash-kpi:nth-child(3){border-left:0}.dash-exam{grid-template-columns:minmax(0,1fr) 90px 34px 54px;gap:8px}}
+
+/* Thông báo khi phiên đăng nhập kết thúc (components/session-watch.tsx) */
+.session-notice{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:50;display:flex;align-items:flex-start;gap:12px;width:min(560px,92vw);padding:14px 16px;background:var(--panel);border:1px solid var(--wine);border-left:4px solid var(--rose);border-radius:10px;box-shadow:0 8px 30px #0005}
+.session-notice p{margin:0;font-size:13px;color:var(--ink)}
+.session-notice button{color:var(--soft);flex:none}

@@ -1,16 +1,26 @@
-
-pymongo
+# Web API
+fastapi
+uvicorn
+python-multipart
 python-dotenv
+pydantic
+
+# Tài khoản
+pymongo
 argon2-cffi
+PyJWT
+
+# RAG
 pypdf
-langchain
-langchain-community
 langchain-core
+langchain-community
 langchain-classic
 langchain-text-splitters
 langchain-google-genai
 langchain-chroma
 chromadb
+
+# LLM + YouTube
 google-genai
 google-api-python-client
 anthropic

@@ -1,88 +1,60 @@
 """Liệt kê / xóa tài liệu đã nạp (cả kho chung lẫn kho riêng) để thử lại từ đầu.
 
-Chạy khi BACKEND ĐÃ TẮT (Windows khóa file Chroma):
+Chạy khi BACKEND ĐÃ TẮT (Windows khóa file Chroma khi server đang mở):
 
     python scripts/remove_document.py --list
     python scripts/remove_document.py --name COMP1649        # xóa mọi tài liệu có tên chứa chuỗi này
     python scripts/remove_document.py --name COMP1649 --yes  # không hỏi lại
 """
 import argparse
-import os
 import sys
+from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core import pdf_process as pp  # noqa: E402
-
-CHROMA_DIR = "chroma_db"
-PARENT_DIR = "parent_docs_store"
-
-
-def find_entries(manifest, needle):
-    needle = needle.lower()
-    return {k: e for k, e in manifest.items() if needle in str(e.get("name", "")).lower()}
+from backend.config import settings  # noqa: E402
+from backend.db import documents  # noqa: E402
 
 
-def remove_entries(vector_store, retriever, directory, keys):
-    """Xóa các mục manifest + đoạn con trong Chroma + đoạn cha trong docstore. Trả về số mục đã xóa."""
-    manifest = pp._load_manifest(directory)
-    removed = 0
-    for key in keys:
-        entry = manifest.get(key)
-        if not entry:
-            continue
-        fh = entry.get("file_hash") or key.split(":")[-1]
-        # Tài liệu nạp trước khi có file_hash trong metadata chỉ khớp được theo tên nguồn.
-        for where in ({"file_hash": fh}, {"source": entry.get("name")}):
-            if where.get("file_hash") is None and where.get("source") is None:
-                continue
-            if "owner_id" in entry:
-                where = {"$and": [{"owner_id": entry["owner_id"]}, where]}
-            found = vector_store.get(where=where)
-            if found["ids"]:
-                vector_store.delete(ids=found["ids"])
-                parents = sorted({m["doc_id"] for m in found["metadatas"] if m and m.get("doc_id")})
-                if parents:
-                    retriever.docstore.mdelete(parents)
-                break
-        del manifest[key]
-        removed += 1
-    if removed:
-        pp._save_manifest(manifest, directory)
-    return removed
+def describe(entry: dict) -> str:
+    scope = f"riêng ({entry['owner_id']})" if entry.get("owner_id") else "chung"
+    return f"{entry.get('name')}  [{scope}]  {entry.get('indexed_at', '')}"
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--list", action="store_true")
-    ap.add_argument("--name", help="chuỗi có trong tên file")
-    ap.add_argument("--yes", action="store_true")
-    args = ap.parse_args()
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--name", help="chuỗi có trong tên file")
+    parser.add_argument("--yes", action="store_true")
+    args = parser.parse_args()
 
-    manifest = pp._load_manifest(CHROMA_DIR)
+    documents.import_legacy_manifest(settings.chroma_dir / "indexed_files.json")
+    entries = documents.list_all()
     if args.list or not args.name:
-        for k, e in manifest.items():
-            scope = f"riêng ({e['owner_id']})" if e.get("owner_id") else "chung"
-            print(f"- {e.get('name')}  [{scope}]  {e.get('indexed_at', '')}")
-        if not manifest:
+        for entry in entries:
+            print("-", describe(entry))
+        if not entries:
             print("(kho trống)")
         return
 
-    matches = find_entries(manifest, args.name)
+    needle = args.name.lower()
+    matches = [e for e in entries if needle in str(e.get("name", "")).lower()]
     if not matches:
         print("Không có tài liệu nào khớp.")
         return
-    for e in matches.values():
-        print("Sẽ xóa:", e.get("name"), "-", "riêng" if e.get("owner_id") else "chung")
+    for entry in matches:
+        print("Sẽ xóa:", describe(entry))
     if not args.yes and input("Xóa? (y/N) ").strip().lower() != "y":
         print("Đã hủy.")
         return
 
-    from dotenv import load_dotenv
-    load_dotenv()
-    store = pp.create_vector_store(CHROMA_DIR)
-    retriever = pp.create_retriever(store, PARENT_DIR)
-    print("Đã xóa", remove_entries(store, retriever, CHROMA_DIR, list(matches)), "tài liệu.")
+    from backend.rag.store import get_knowledge_base
+
+    kb = get_knowledge_base()
+    for entry in matches:
+        kb.delete_file(entry.get("owner_id"), entry["file_hash"], source_name=entry.get("name"))
+        documents.remove(entry.get("owner_id"), entry["file_hash"])
+    print("Đã xóa", len(matches), "tài liệu.")
 
 
 if __name__ == "__main__":
